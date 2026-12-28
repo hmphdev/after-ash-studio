@@ -611,7 +611,7 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         hair_shells.append(ellipsoid_shell((x, y, z), (r * 1.15, r * 0.85, r * 0.9),
                                            H, n=8, rows=5))
     add('WindSweptHair', hair_shells, M['hair'])
-    add('HairTie', [torus_shell(H((0.022, 0.050, 0.112)), 0.024, 0.024, 0.005,
+    add('HairTie', [torus_shell((0.022, 0.050, 0.112), 0.024, 0.024, 0.005,
                                 n_ring=10, n_tube=5, transform=H)], M['strap'])
 
     # --- 6. Crimson scarf: wrapped neck + two thin pointed streaming tails --
