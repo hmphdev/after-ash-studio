@@ -747,7 +747,7 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
     # scalp (the mara fringe is parted to one side; p3 has a full swept fringe).
     head_c = pose((0.000, 1.610, 0.010))
     face_f = pose((0.000, 1.540, -0.122))
-    cap_c = pose((0.000, 1.650, 0.025))
+    cap_c = pose((0.000, 1.650, 0.012))
     cap_shells = [
         ellipsoid_shell(cap_c, (0.135, 0.105, 0.135), None, 14, 8),
         # Diagonal fringe above the eyes, descending only at the temples
