@@ -414,7 +414,7 @@ def load_wardrobe(M, parts):
         v = d[name + '_v'].astype(np.float64).copy()
         v[:, 2] *= -1.0
         v *= SCALE
-        tri = d[name + '_i'].astype(np.int32)[:, [0, 2, 1]]
+        tri = d[name + '_i'].astype(np.int32).reshape(-1, 3)[:, [0, 2, 1]]
         verts = [tuple(pose(row[:3])) for row in v]
         mesh = bpy.data.meshes.new(name)
         mesh.from_pydata(verts, [], tri.tolist())
