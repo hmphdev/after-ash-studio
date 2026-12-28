@@ -901,6 +901,7 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         lo = bpy.data.objects.new(name, ld)
         scene.collection.objects.link(lo)
         lo.location = center + pos
+        lo.visible_camera = False  # area lights must not show in studio previews
         aim(lo, center)
 
     cam_data = bpy.data.cameras.new('StudioCam')
@@ -942,8 +943,14 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         lo_x, hi_x = min(p.x for p in cpts), max(p.x for p in cpts)
         lo_y, hi_y = min(p.y for p in cpts), max(p.y for p in cpts)
         w, h = hi_x - lo_x, hi_y - lo_y
-        cam_data.ortho_scale = (max(w / aspect, h) if aspect < 1 else max(w, h * aspect)) * 1.14
+        # view_frame gives the exact camera-local render window for this aspect;
+        # scale ortho_scale so the figure fills ~88% of the tighter dimension.
+        frame = cam_data.view_frame(scene=scene)
+        fw = max(p.x for p in frame) - min(p.x for p in frame)
+        fh = max(p.y for p in frame) - min(p.y for p in frame)
+        cam_data.ortho_scale *= max((w * 1.14) / fw, (h * 1.14) / fh)
         cam.location += cam.rotation_euler.to_matrix() @ Vector(((lo_x + hi_x) * 0.5, (lo_y + hi_y) * 0.5, 0.0))
+        print(f'view {vname}: ortho_scale={cam_data.ortho_scale:.3f} w={w:.3f} h={h:.3f}', flush=True)
         fp = out / f'heroine_{vname}.png'
         scene.render.filepath = str(fp)
         bpy.ops.render.render(write_still=True)
