@@ -66,5 +66,5 @@ Failure policy: `if-no-files-found: error`.
 ## Layout
 
 - `.github/workflows/studio.yml` — CI workflow (dispatch + push on main)
-- `art/heroine.py` — procedural bpy/bmesh heroine builder, renderer, exporter
+- `art/heroine.py` — procedural bpy lofted-mesh heroine builder, renderer, exporter
 - `art/studio.py` — dispatcher reading `SCULPT_TARGET` / `SUBJECT` and `QUALITY`

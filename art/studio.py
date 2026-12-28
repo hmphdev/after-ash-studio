@@ -27,7 +27,7 @@ print(f'After Ash studio | subject={subject} quality={quality}', flush=True)
 
 manifests = {}
 if subject in ('heroine', 'all'):
-    manifests['heroine'] = heroine.build(OUT, quality=quality)
+    manifests['heroine'] = heroine.build_heroine(OUT, quality=quality)
 else:
     raise SystemExit(f'Unknown subject: {subject}')
 
