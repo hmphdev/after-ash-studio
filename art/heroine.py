@@ -398,15 +398,9 @@ def load_wardrobe(M, parts):
     wanted += [('mara_stage', f'head_hair_bang{i:02d}') for i in range(8)]
     wanted += [('mara_stage', f'head_hair_temple{i:02d}') for i in (0, 1, 3, 4)]
     wanted += [
-        # Fitted boots, shin guards, garters, gloves, cuffs and hip basque
+        # Footwear shells and soles aligned with the base feet
         ('mara_stage', 'footL_leather_Upper'), ('mara_stage', 'footL_sole_Platform'),
         ('mara_stage', 'footR_leather_Upper'), ('mara_stage', 'footR_sole_Platform'),
-        ('mara_stage', 'shinL_leather_Shaft'), ('mara_stage', 'shinR_leather_Shaft'),
-        ('mara_stage', 'thighL_ink_StockingGarter'), ('mara_stage', 'thighR_ink_StockingGarter'),
-        ('mara_stage', 'upperarmL_plum_Glovelet'), ('mara_stage', 'upperarmR_plum_Glovelet'),
-        ('mara_stage', 'forearmL_ink_Cuff'), ('mara_stage', 'forearmL_brass_Cufflink'),
-        ('mara_stage', 'forearmR_ink_Cuff'), ('mara_stage', 'forearmR_brass_Cufflink'),
-        ('mara_stage', 'hips_ink_Basque'),
         # Layered crimson scarf wrap/knot/tail and leather hip girdle
         ('mara', 'torso_scarf_wrap'), ('mara', 'torso_scarf_knot'),
         ('mara', 'scarf_scarf_tail'), ('mara', 'hips_leather_girdle'),
@@ -495,22 +489,14 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         (0.000, 1.395, 0.005, 0.136, 0.092, 0.0),
         (0.000, 1.422, 0.010, 0.082, 0.070, 0.0),
     ], n=12, folds=0.016)], M['coatSlate'])
-    # Dark undersuit covering pelvis/thighs under the split coat skirt
-    add('Undersuit', [
-        vertical_shell([
-            (0.000, 0.720, -0.010, 0.140, 0.098, 0.0),
-            (0.000, 0.820, -0.020, 0.166, 0.112, 0.0),
-            (0.000, 0.900, -0.030, 0.168, 0.116, 0.0),
-            (0.000, 0.980, -0.036, 0.145, 0.106, 0.0),
-            (0.000, 1.030, -0.040, 0.124, 0.098, 0.0),
-        ], n=12),
-    ] + [path_shell([
-        (Vector((s * 0.105, 0.820, -0.015)), 0.082, 0.078),
-        (Vector((s * 0.100, 0.620, -0.010)), 0.072, 0.068),
-        (Vector((s * 0.095, 0.460, -0.005)), 0.056, 0.054),
-        (Vector((s * 0.085, 0.260, 0.002)), 0.050, 0.048),
-        (Vector((s * 0.082, 0.100, 0.005)), 0.043, 0.043),
-    ], Vector((1, 0, 0)), n=10, subdiv=2) for s in (-1, 1)], M['cloth'])
+    # Dark undersuit covering pelvis (posed space, safely outside the base body)
+    parts.append(make_shells('UndersuitPelvis', [vertical_shell([
+        (0.015, 0.720, -0.025, 0.155, 0.115, 0.0),
+        (0.015, 0.820, -0.030, 0.178, 0.130, 0.0),
+        (0.010, 0.900, -0.040, 0.180, 0.135, 0.0),
+        (0.005, 0.980, -0.045, 0.155, 0.120, 0.0),
+        (0.000, 1.030, -0.045, 0.130, 0.105, 0.0),
+    ], n=12)], M['cloth']))
     add('FrontVest', [path_shell([
         (Vector((0.000, 1.410, -0.072)), 0.058, 0.009),
         (Vector((0.000, 1.310, -0.118)), 0.064, 0.009),
@@ -554,22 +540,22 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
     ], Vector((0.6, 0.8, 0)), n=6, subdiv=2)], M['strap'])
     add('BandolierBuckle', buckle_shells((-0.052, 1.260, -0.128), 0.026, 0.020, 0.008, 0.004), M['brass'])
 
-    # --- 2. Continuous tailored coat sleeves over the posed base arms -------
+    # --- 2. Continuous tailored coat sleeves (posed space, fitted to arms) ---
     sleeves = []
-    for s in (-1, 1):
-        sh = Vector((s * 0.145, 1.350, 0.000))
-        el = Vector((s * 0.285, 1.200, 0.010))
-        wr = Vector((s * 0.425, 1.065, 0.022))
-        root = Vector((s * 0.115, 1.355, 0.000))
+    for sh_n, el_n, wr_n in (
+        ((0.145, 1.345, 0.000), (0.285, 1.200, 0.010), (0.425, 1.065, 0.022)),
+        ((-0.145, 1.345, 0.000), (-0.285, 1.200, 0.010), (-0.425, 1.065, 0.022)),
+    ):
+        sh, el, wr = pose(sh_n), pose(el_n), pose(wr_n)
         sleeves.append(path_shell([
-            (root, 0.068, 0.064),
-            (sh + Vector((0, 0.005, 0)), 0.058, 0.056),
-            (sh.lerp(el, 0.55), 0.050, 0.049),
-            (el, 0.043, 0.042),
-            (el.lerp(wr, 0.55), 0.036, 0.036),
-            (wr, 0.030, 0.030),
+            (sh + Vector((0, 0.030, 0)), 0.070, 0.066),
+            (sh, 0.064, 0.062),
+            (sh.lerp(el, 0.55), 0.054, 0.053),
+            (el, 0.047, 0.046),
+            (el.lerp(wr, 0.55), 0.040, 0.040),
+            (wr, 0.033, 0.034),
         ], Vector((0, 0, 1)), n=8, subdiv=2, pleats=1, pleat_depth=0.06))
-    add('CoatSleeves', sleeves, M['coatSlate'])
+    parts.append(make_shells('CoatSleeves', sleeves, M['coatSlate']))
 
     # --- 3. Cinched double belt, brass buckles, hip pouches ------------------
     add('DoubleBelt', [
@@ -648,40 +634,46 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         ], Vector((1, 0, 0)), n=8, subdiv=2, pleats=3, pleat_depth=0.30),
     ], M['coatSlate'])
 
-    # --- 5. Thigh-high strapped boots over the base legs ---------------------
-    for s in (-1, 1):
-        hip = Vector((s * 0.105, 0.860, -0.020))
-        knee = Vector((s * 0.100, 0.470, -0.005))
-        ankle = Vector((s * 0.085, 0.085, 0.005))
-        boot_top = hip.lerp(knee, 0.28)
-        add(f'BootUpper_{"R" if s > 0 else "L"}', [path_shell([
-            (boot_top, 0.078, 0.072),
-            (boot_top.lerp(knee, 0.50), 0.070, 0.066),
-            (knee + Vector((0, 0.015, 0)), 0.058, 0.056),
-        ], Vector((1, 0, 0)), n=10, subdiv=2, pleats=1, pleat_depth=0.06)], M['boot'])
-        add(f'BootShin_{"R" if s > 0 else "L"}', [path_shell([
-            (knee - Vector((0, 0.008, 0)), 0.057, 0.055),
-            (knee.lerp(ankle, 0.45), 0.052, 0.050),
-            (ankle, 0.044, 0.045),
-        ], Vector((1, 0, 0)), n=10, subdiv=2)], M['boot'])
-        add(f'BootStraps_{"R" if s > 0 else "L"}', [
-            torus_shell(boot_top + Vector((0, 0.005, 0)), 0.077, 0.071, 0.007, 12, 5),
-            torus_shell(knee + Vector((0, 0.005, 0)), 0.057, 0.055, 0.007, 12, 5),
+    # --- 5. Dark leggings + thigh-high strapped boots (posed space) ----------
+    for s, tag in ((1, 'R'), (-1, 'L')):
+        hip = pose((s * 0.105, 0.860, -0.025))
+        knee = pose((s * 0.100, 0.470, -0.015))
+        ankle = pose((s * 0.085, 0.085, 0.000))
+        # Dark cloth legging under the boots, safely outside the base legs
+        parts.append(make_shells(f'Legging_{tag}', [path_shell([
+            (hip, 0.095, 0.092), (hip.lerp(knee, 0.45), 0.084, 0.082),
+            (knee, 0.068, 0.068), (knee.lerp(ankle, 0.5), 0.058, 0.057),
+            (ankle, 0.047, 0.047),
+        ], Vector((1, 0, 0)), n=10, subdiv=2)], M['cloth']))
+        boot_top = hip.lerp(knee, 0.16)
+        parts.append(make_shells(f'BootUpper_{tag}', [path_shell([
+            (boot_top, 0.098, 0.095),
+            (boot_top.lerp(knee, 0.50), 0.088, 0.086),
+            (knee + Vector((0, 0.014, 0)), 0.072, 0.070),
+        ], Vector((1, 0, 0)), n=10, subdiv=2, pleats=1, pleat_depth=0.06)], M['boot']))
+        parts.append(make_shells(f'BootShin_{tag}', [path_shell([
+            (knee - Vector((0, 0.008, 0)), 0.071, 0.070),
+            (knee.lerp(ankle, 0.45), 0.065, 0.064),
+            (ankle, 0.051, 0.051),
+        ], Vector((1, 0, 0)), n=10, subdiv=2)], M['boot']))
+        parts.append(make_shells(f'BootStraps_{tag}', [
+            torus_shell(boot_top + Vector((0, 0.005, 0)), 0.096, 0.093, 0.007, 12, 5),
+            torus_shell(knee + Vector((0, 0.005, 0)), 0.071, 0.069, 0.007, 12, 5),
             path_shell([
-                (boot_top.lerp(knee, 0.35) + Vector((-0.060, 0.005, -0.068)), 0.006, 0.004),
-                (boot_top.lerp(knee, 0.35) + Vector((0, 0, -0.076)), 0.006, 0.004),
-                (boot_top.lerp(knee, 0.35) + Vector((0.060, -0.005, -0.068)), 0.006, 0.004),
+                (boot_top.lerp(knee, 0.35) + Vector((-0.072, 0.005, -0.086)), 0.006, 0.004),
+                (boot_top.lerp(knee, 0.35) + Vector((0, 0, -0.096)), 0.006, 0.004),
+                (boot_top.lerp(knee, 0.35) + Vector((0.072, -0.005, -0.086)), 0.006, 0.004),
             ], Vector((0, 1, 0)), n=6, subdiv=2),
             path_shell([
-                (knee.lerp(ankle, 0.30) + Vector((-0.048, 0, -0.050)), 0.005, 0.004),
-                (knee.lerp(ankle, 0.30) + Vector((0, 0, -0.056)), 0.006, 0.004),
-                (knee.lerp(ankle, 0.30) + Vector((0.048, 0, -0.050)), 0.005, 0.004),
+                (knee.lerp(ankle, 0.30) + Vector((-0.058, 0, -0.062)), 0.005, 0.004),
+                (knee.lerp(ankle, 0.30) + Vector((0, 0, -0.070)), 0.006, 0.004),
+                (knee.lerp(ankle, 0.30) + Vector((0.058, 0, -0.062)), 0.005, 0.004),
             ], Vector((0, 1, 0)), n=6, subdiv=2),
-        ], M['strap'])
-        add(f'BootBuckles_{"R" if s > 0 else "L"}',
-            buckle_shells(boot_top.lerp(knee, 0.35) + Vector((0, 0, -0.080)), 0.022, 0.016, 0.007, 0.004)
-            + buckle_shells(knee.lerp(ankle, 0.30) + Vector((0, 0, -0.060)), 0.020, 0.014, 0.007, 0.004),
-            M['brass'])
+        ], M['strap']))
+        parts.append(make_shells(f'BootBuckles_{tag}',
+            buckle_shells(boot_top.lerp(knee, 0.35) + Vector((0, 0, -0.100)), 0.022, 0.016, 0.007, 0.004)
+            + buckle_shells(knee.lerp(ankle, 0.30) + Vector((0, 0, -0.074)), 0.020, 0.014, 0.007, 0.004),
+            M['brass']))
 
     # --- 6. Thin crimson streaming ribbons from the fitted scarf wrap -------
     # Built in posed space (no second pose warp) from the posed neck anchor.
@@ -728,6 +720,34 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
             [(head_crown + Vector((x, y, z)), w, t) for x, y, z, w, t in spec],
             Vector((0, 1, 0)), n=6, subdiv=2))
     parts.append(make_shells('WindHairLocks', wind_locks, M['hair']))
+    # Hair cap + diagonal fringe filling the forehead/temples over the Onizaki
+    # scalp (the mara fringe is parted to one side; p3 has a full swept fringe).
+    head_c = pose((0.000, 1.610, 0.010))
+    face_f = pose((0.000, 1.540, -0.122))
+    cap_c = pose((0.000, 1.635, 0.045))
+    cap_shells = [
+        ellipsoid_shell(cap_c, (0.118, 0.105, 0.115), None, 12, 7),
+        path_shell([
+            (head_c + Vector((0.030, 0.085, -0.045)), 0.020, 0.009),
+            (face_f + Vector((0.075, 0.055, 0.005)), 0.018, 0.008),
+            (face_f + Vector((0.010, 0.048, -0.012)), 0.014, 0.006),
+            (face_f + Vector((-0.055, 0.035, 0.004)), 0.008, 0.005),
+            (face_f + Vector((-0.085, 0.020, 0.020)), 0.0015, 0.002),
+        ], Vector((0, 1, 0)), n=8, subdiv=2),
+        path_shell([
+            (head_c + Vector((0.055, 0.075, -0.035)), 0.016, 0.008),
+            (face_f + Vector((0.100, 0.035, 0.010)), 0.014, 0.007),
+            (face_f + Vector((0.075, -0.020, 0.025)), 0.009, 0.005),
+            (face_f + Vector((0.055, -0.075, 0.040)), 0.0015, 0.002),
+        ], Vector((1, 0, 0)), n=8, subdiv=2),
+        path_shell([
+            (head_c + Vector((-0.055, 0.080, -0.030)), 0.017, 0.008),
+            (face_f + Vector((-0.085, 0.045, 0.005)), 0.015, 0.007),
+            (face_f + Vector((-0.105, -0.025, 0.020)), 0.009, 0.005),
+            (face_f + Vector((-0.095, -0.080, 0.035)), 0.0015, 0.002),
+        ], Vector((1, 0, 0)), n=8, subdiv=2),
+    ]
+    parts.append(make_shells('HairFringeCap', cap_shells, M['hair']))
 
     # --- 8. Thin dark iron sword with brass crossguard (posed space) ---------
     parts.append(make_shells('SwordGrip', [path_shell([
