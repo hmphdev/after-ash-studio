@@ -579,9 +579,9 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
     ], n=16, transform=H),
         ellipsoid_shell((-0.099, 0.080, 0.006), (0.012, 0.028, 0.018), H, n=8, rows=5),
         ellipsoid_shell((0.099, 0.080, 0.006), (0.012, 0.028, 0.018), H, n=8, rows=5),
-        # Subtle cheekbone + tapered jaw planes
-        ellipsoid_shell((-0.062, 0.064, -0.062), (0.026, 0.018, 0.016), H, n=8, rows=5),
-        ellipsoid_shell((0.062, 0.064, -0.062), (0.026, 0.018, 0.016), H, n=8, rows=5),
+        # Subtle cheekbone planes (flush with the face, not protruding bumps)
+        ellipsoid_shell((-0.062, 0.064, -0.050), (0.024, 0.014, 0.010), H, n=8, rows=5),
+        ellipsoid_shell((0.062, 0.064, -0.050), (0.024, 0.014, 0.010), H, n=8, rows=5),
         # Narrower nose bridge + softly flared tip and alae
         path_shell([
             (H((0.000, 0.126, -0.103)), 0.0042, 0.0050),
@@ -589,14 +589,14 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
             (H((0.000, 0.090, -0.115)), 0.0054, 0.0072),
             (H((0.000, 0.078, -0.120)), 0.0082, 0.0084),
         ], uvec((1, 0, 0)), n=8, subdiv=3),
-        ellipsoid_shell((0.000, 0.075, -0.117), (0.0095, 0.0060, 0.0080), H, n=8, rows=5),
-        ellipsoid_shell((-0.008, 0.074, -0.114), (0.0045, 0.0035, 0.0040), H, n=6, rows=4),
-        ellipsoid_shell((0.008, 0.074, -0.114), (0.0045, 0.0035, 0.0040), H, n=6, rows=4),
+        ellipsoid_shell((0.000, 0.076, -0.114), (0.0080, 0.0050, 0.0065), H, n=8, rows=5),
+        ellipsoid_shell((-0.007, 0.074, -0.111), (0.0040, 0.0030, 0.0032), H, n=6, rows=4),
+        ellipsoid_shell((0.007, 0.074, -0.111), (0.0040, 0.0030, 0.0032), H, n=6, rows=4),
     ], M['skin'])
     # Soft facial shading: under-jaw hollow, nose sides, eyelid creases
     shade_shells = [
-        ellipsoid_shell((-0.008, 0.094, -0.113), (0.0030, 0.014, 0.0025), H, n=6, rows=4),
-        ellipsoid_shell((0.008, 0.094, -0.113), (0.0030, 0.014, 0.0025), H, n=6, rows=4),
+        ellipsoid_shell((-0.006, 0.094, -0.109), (0.0018, 0.010, 0.0015), H, n=6, rows=4),
+        ellipsoid_shell((0.006, 0.094, -0.109), (0.0018, 0.010, 0.0015), H, n=6, rows=4),
         ellipsoid_shell((0.000, -0.018, -0.056), (0.032, 0.010, 0.012), H, n=8, rows=4),
     ]
     for s in (-1, 1):
@@ -826,7 +826,9 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
             (el, 0.042, 0.042),
             (mid_l, 0.037, 0.037),
             (ha + Vector((0, 0.012, 0)), 0.030, 0.030),
-        ], uvec((1, 0, 0)), n=12, subdiv=3, pleats=1, pleat_depth=0.07))
+        # Z is the stable width axis for the near-horizontal shoulder segment;
+        # using X there degenerates against the tangent and twists the ring.
+        ], uvec((0, 0, 1)), n=12, subdiv=3, pleats=1, pleat_depth=0.07))
         # Fine elbow crease / tailored seam instead of a hard segment join
         elbow_seams.append(torus_shell(el + Vector((0, 0.014, 0)), 0.041, 0.041, 0.0028,
                                        n_ring=12, n_tube=5))
