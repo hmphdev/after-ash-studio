@@ -525,8 +525,8 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
 
     # --- 5. Dark wind-swept hair: crown + bangs + tapered locks + braid -----
     hair_shells = [
-        ellipsoid_shell((0.000, 0.108, 0.048), (0.113, 0.118, 0.110), H, n=14, rows=8),
-        ellipsoid_shell((-0.012, 0.200, -0.022), (0.100, 0.032, 0.070), H, n=12, rows=6),
+        ellipsoid_shell((0.000, 0.112, 0.030), (0.118, 0.124, 0.118), H, n=14, rows=8),
+        ellipsoid_shell((-0.012, 0.200, -0.022), (0.104, 0.036, 0.074), H, n=12, rows=6),
     ]
     hair_w = uvec((0, 1, 0))
     # 7 diagonal staggered bangs: central samples stay above brows (y >= .146)
