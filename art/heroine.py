@@ -27,7 +27,6 @@ import random
 from math import cos, pi, sin, sqrt
 from pathlib import Path
 
-import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
@@ -102,7 +101,7 @@ def vertical_shell(sections, n=12, transform=None):
     for x, y, z, rx, rz, yaw in sections:
         c = Vector((x, y, z))
         u = Vector((cos(yaw), 0, sin(yaw)))
-        v = Vector((-sin(yaw), 0, cos(yaw)))
+        v = Vector((sin(yaw), 0, -cos(yaw)))  # u x v = +Y, matching ascending sections
         ring = ellipse_ring(c, u, v, max(rx, 0.0006), max(rz, 0.0006), n)
         if transform is not None:
             ring = [transform(p) for p in ring]
@@ -169,24 +168,33 @@ def box_shell(center, half, chamfer=0.22, n_steps=3, transform=None):
 
 
 def make_shells(name, shells, material, smooth=True):
-    """Build one closed manifold mesh object from one or more lofted shells."""
-    bm = bmesh.new()
+    """Build one closed manifold mesh object from one or more lofted shells.
+
+    Winding: ring vertices run counterclockwise around the centreline tangent T
+    (u x v = T). Each side quad (a, b, c, d) with a=ring[i][k], b=ring[i][k+1],
+    c=ring[i+1][k+1], d=ring[i+1][k] has normal (b-a) x (d-a) = T_u x T, which
+    points outward; caps close the ends. No bmesh dependency (pip bpy wheel does
+    not expose the bmesh module).
+    """
+    verts, faces = [], []
     for rings, closed_loop in shells:
         n = len(rings[0])
-        vrows = [[bm.verts.new(p) for p in ring] for ring in rings]
+        start = len(verts)
+        for ring in rings:
+            verts.extend(tuple(p) for p in ring)
         spans = len(rings) if closed_loop else len(rings) - 1
         for i in range(spans):
             i1 = (i + 1) % len(rings)
+            o0, o1 = start + i * n, start + i1 * n
             for k in range(n):
                 k1 = (k + 1) % n
-                bm.faces.new((vrows[i][k], vrows[i][k1], vrows[i1][k1], vrows[i1][k]))
+                faces.append((o0 + k, o0 + k1, o1 + k1, o1 + k))
         if not closed_loop:
-            bm.faces.new(list(reversed(vrows[0])))
-            bm.faces.new(list(vrows[-1]))
-    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+            faces.append(tuple(start + k for k in range(n - 1, -1, -1)))
+            last = start + (len(rings) - 1) * n
+            faces.append(tuple(last + k for k in range(n)))
     mesh = bpy.data.meshes.new(name)
-    bm.to_mesh(mesh)
-    bm.free()
+    mesh.from_pydata(verts, [], faces)
     mesh.materials.append(material)
     mesh.update()
     obj = bpy.data.objects.new(name, mesh)
