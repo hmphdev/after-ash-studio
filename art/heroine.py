@@ -527,15 +527,15 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
     # Sections 2-4 cm outside the base body's waist, chest and shoulder shelf
     # so the pose warp cannot reveal the skin envelope underneath.
     add_torso('CoatBodice', [vertical_shell([
-        (0.000, 0.875, 0.006, 0.220, 0.152, 0.0),
-        (0.000, 0.940, -0.009, 0.202, 0.144, 0.0),
-        (0.000, 1.010, -0.029, 0.176, 0.132, 0.0),
-        (0.000, 1.110, -0.040, 0.168, 0.126, 0.0),   # cinched waist
-        (0.000, 1.195, -0.034, 0.180, 0.136, 0.0),
-        (0.000, 1.285, -0.026, 0.192, 0.144, 0.0),   # chest
-        (0.000, 1.355, -0.004, 0.206, 0.130, 0.0),   # shoulder shelf
-        (0.000, 1.395, 0.011, 0.180, 0.118, 0.0),
-        (0.000, 1.422, 0.016, 0.126, 0.096, 0.0),
+        (0.000, 0.875, 0.006, 0.226, 0.152, 0.0),
+        (0.000, 0.940, -0.009, 0.208, 0.144, 0.0),
+        (0.000, 1.010, -0.029, 0.182, 0.132, 0.0),
+        (0.000, 1.110, -0.040, 0.174, 0.126, 0.0),   # cinched waist
+        (0.000, 1.195, -0.034, 0.186, 0.136, 0.0),
+        (0.000, 1.285, -0.026, 0.198, 0.144, 0.0),   # chest
+        (0.000, 1.355, -0.004, 0.212, 0.130, 0.0),   # shoulder shelf
+        (0.000, 1.395, 0.011, 0.186, 0.118, 0.0),
+        (0.000, 1.422, 0.016, 0.132, 0.096, 0.0),
     ], n=12, folds=0.016)], M['coatSlate'])
     # Dark undersuit covering pelvis (posed space, safely outside the base body)
     parts.append(make_shells('UndersuitPelvis', [vertical_shell([
@@ -622,12 +622,12 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
     ):
         sh, el, wr = pose(sh_n), pose(el_n), pose(wr_n)
         sleeves.append(path_shell([
-            (sh + Vector((0, 0.030, 0)), 0.092, 0.088),
-            (sh, 0.086, 0.084),
-            (sh.lerp(el, 0.55), 0.076, 0.075),
-            (el, 0.069, 0.068),
-            (el.lerp(wr, 0.55), 0.062, 0.062),
-            (wr, 0.055, 0.056),
+            (sh + Vector((0, 0.030, 0)), 0.100, 0.096),
+            (sh, 0.094, 0.092),
+            (sh.lerp(el, 0.55), 0.084, 0.083),
+            (el, 0.077, 0.076),
+            (el.lerp(wr, 0.55), 0.070, 0.070),
+            (wr, 0.063, 0.064),
         ], Vector((0, 0, 1)), n=8, subdiv=2, pleats=1, pleat_depth=0.06))
     parts.append(make_shells('CoatSleeves', sleeves, M['coatSlate']))
     # Dark leather gloves over the base hands (posed space, wrist -> fingertips)
