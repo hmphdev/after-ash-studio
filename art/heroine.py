@@ -295,7 +295,7 @@ def make_material(name, hexcode, roughness=0.90, metallic=0.0, grain=0.0, scale=
     return m
 
 
-def make_texture_material(name, png_path, roughness=0.88):
+def make_texture_material(name, png_path, roughness=0.88, tint=(0.82, 0.80, 0.79)):
     m = bpy.data.materials.new(name)
     m.use_nodes = True
     nt = m.node_tree
@@ -305,7 +305,12 @@ def make_texture_material(name, png_path, roughness=0.88):
         bs.inputs['Specular IOR Level'].default_value = 0.22
     tex = nt.nodes.new('ShaderNodeTexImage')
     tex.image = bpy.data.images.load(str(png_path), check_existing=True)
-    nt.links.new(tex.outputs['Color'], bs.inputs['Base Color'])
+    mix = nt.nodes.new('ShaderNodeMixRGB')
+    mix.blend_type = 'MULTIPLY'
+    mix.inputs[0].default_value = 1.0
+    mix.inputs[2].default_value = (*tint, 1.0)
+    nt.links.new(tex.outputs['Color'], mix.inputs[1])
+    nt.links.new(mix.outputs['Color'], bs.inputs['Base Color'])
     return m
 
 
@@ -324,8 +329,8 @@ def palette(face_png, body_png):
         'iron': make_material('IronDark', '22262c', 0.48, 0.84, 0.06, 140),
         'steel': make_material('SteelEdge', '6f7882', 0.36, 0.88),
         'brass': make_material('BrassTrim', '997746', 0.46, 0.82, 0.05, 140),
-        'face': make_texture_material('OnizakiFace', face_png, 0.86),
-        'body': make_texture_material('OnizakiBody', body_png, 0.86),
+        'face': make_texture_material('OnizakiFace', face_png, 0.88, (0.82, 0.80, 0.79)),
+        'body': make_texture_material('OnizakiBody', body_png, 0.88, (0.70, 0.68, 0.66)),
     }
 
 
@@ -413,7 +418,9 @@ def load_wardrobe(M, parts):
         d = cache[src]
         v = d[name + '_v'].astype(np.float64).copy()
         v[:, 2] *= -1.0
-        v *= SCALE
+        # mara/mara_stage are baked to Ashfall's fitted base (~1/1.20 of raw
+        # base.npz height); bring them back into the raw base frame.
+        v *= SCALE * 1.20
         tri = d[name + '_i'].astype(np.int32).reshape(-1, 3)[:, [0, 2, 1]]
         verts = [tuple(pose(row[:3])) for row in v]
         mesh = bpy.data.meshes.new(name)
@@ -477,16 +484,32 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
     # Sections fitted just outside the base body's waist (y~1.12, rx .104),
     # chest (y~1.30, rx .117) and shoulders (y~1.35, rx .153).
     add('CoatBodice', [vertical_shell([
-        (0.000, 0.875, 0.000, 0.168, 0.120, 0.0),
-        (0.000, 0.940, -0.015, 0.150, 0.112, 0.0),
-        (0.000, 1.010, -0.035, 0.124, 0.100, 0.0),
-        (0.000, 1.110, -0.046, 0.116, 0.095, 0.0),   # cinched waist
-        (0.000, 1.195, -0.040, 0.128, 0.105, 0.0),
-        (0.000, 1.285, -0.032, 0.140, 0.112, 0.0),   # chest
-        (0.000, 1.355, -0.010, 0.156, 0.100, 0.0),   # shoulder shelf
-        (0.000, 1.395, 0.005, 0.130, 0.088, 0.0),
-        (0.000, 1.422, 0.010, 0.078, 0.068, 0.0),
-    ], n=12, folds=0.020)], M['coatSlate'])
+        (0.000, 0.875, 0.000, 0.176, 0.126, 0.0),
+        (0.000, 0.940, -0.015, 0.158, 0.118, 0.0),
+        (0.000, 1.010, -0.035, 0.132, 0.106, 0.0),
+        (0.000, 1.110, -0.046, 0.124, 0.100, 0.0),   # cinched waist
+        (0.000, 1.195, -0.040, 0.136, 0.110, 0.0),
+        (0.000, 1.285, -0.032, 0.148, 0.118, 0.0),   # chest
+        (0.000, 1.355, -0.010, 0.162, 0.104, 0.0),   # shoulder shelf
+        (0.000, 1.395, 0.005, 0.136, 0.092, 0.0),
+        (0.000, 1.422, 0.010, 0.082, 0.070, 0.0),
+    ], n=12, folds=0.016)], M['coatSlate'])
+    # Dark undersuit covering pelvis/thighs under the split coat skirt
+    add('Undersuit', [
+        vertical_shell([
+            (0.000, 0.720, -0.010, 0.140, 0.098, 0.0),
+            (0.000, 0.820, -0.020, 0.166, 0.112, 0.0),
+            (0.000, 0.900, -0.030, 0.168, 0.116, 0.0),
+            (0.000, 0.980, -0.036, 0.145, 0.106, 0.0),
+            (0.000, 1.030, -0.040, 0.124, 0.098, 0.0),
+        ], n=12),
+    ] + [path_shell([
+        (Vector((s * 0.105, 0.820, -0.015)), 0.082, 0.078),
+        (Vector((s * 0.100, 0.620, -0.010)), 0.072, 0.068),
+        (Vector((s * 0.095, 0.460, -0.005)), 0.056, 0.054),
+        (Vector((s * 0.085, 0.260, 0.002)), 0.050, 0.048),
+        (Vector((s * 0.082, 0.100, 0.005)), 0.043, 0.043),
+    ], Vector((1, 0, 0)), n=10, subdiv=2) for s in (-1, 1)], M['cloth'])
     add('FrontVest', [path_shell([
         (Vector((0.000, 1.410, -0.072)), 0.058, 0.009),
         (Vector((0.000, 1.310, -0.118)), 0.064, 0.009),
@@ -661,7 +684,7 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
 
     # --- 6. Thin crimson streaming ribbons from the fitted scarf wrap -------
     # Built in posed space (no second pose warp) from the posed neck anchor.
-    scarf_root = pose((0.055, 1.325, -0.060))
+    scarf_root = pose((0.055, 1.400, -0.070))
     ribbons = []
     for spec in (
         [(0.00, 0.00, 0.00, .011, .0028), (0.09, 0.018, -0.030, .010, .0026),
@@ -792,10 +815,10 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         obj.rotation_euler = Matrix((x_axis, y_axis, z_axis)).transposed().to_euler()
 
     light_specs = [
-        ('MoonKey', Vector((2.0, 2.2, -2.4)), (0.68, 0.80, 1.00), 340.0, 1.8),
-        ('MoonFill', Vector((-1.5, 1.2, -2.6)), (0.55, 0.68, 0.88), 95.0, 2.6),
+        ('MoonKey', Vector((2.0, 2.2, -2.4)), (0.68, 0.80, 1.00), 270.0, 1.8),
+        ('MoonFill', Vector((-1.5, 1.2, -2.6)), (0.55, 0.68, 0.88), 80.0, 2.6),
         ('FireRim', Vector((-1.9, 1.7, 1.9)), (1.00, 0.54, 0.26), 290.0, 1.2),
-        ('FaceSoft', Vector((0.3, 1.7, -2.5)), (0.82, 0.86, 0.96), 60.0, 1.6),
+        ('FaceSoft', Vector((0.3, 1.7, -2.5)), (0.82, 0.86, 0.96), 25.0, 1.6),
     ]
     for name, pos, color, energy, size in light_specs:
         ld = bpy.data.lights.new(name, type='AREA')
