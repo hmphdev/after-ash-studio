@@ -608,7 +608,7 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
     ], hair_w, n=8))
     for x, y, z, r in [(0.058, 0.038, 0.120, 0.021), (0.112, 0.014, 0.133, 0.019),
                        (0.176, -0.024, 0.144, 0.016)]:
-        hair_shells.append(ellipsoid_shell(H((x, y, z)), (r * 1.15, r * 0.85, r * 0.9),
+        hair_shells.append(ellipsoid_shell((x, y, z), (r * 1.15, r * 0.85, r * 0.9),
                                            H, n=8, rows=5))
     add('WindSweptHair', hair_shells, M['hair'])
     add('HairTie', [torus_shell(H((0.022, 0.050, 0.112)), 0.024, 0.024, 0.005,
@@ -877,8 +877,15 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
     center = (bmin + bmax) * 0.5
 
     def aim(obj, target):
-        d = Vector(target) - obj.location
-        obj.rotation_euler = d.to_track_quat('-Z', 'Y').to_euler()
+        """Point local -Z at target with local +Y aligned to world +Y (our up axis).
+
+        mathutils.to_track_quat uses global +Z as the up reference, which rolls
+        side/back cameras in a +Y-up scene; build the basis explicitly instead.
+        """
+        z_axis = (obj.location - Vector(target)).normalized()
+        x_axis = Vector((0, 1, 0)).cross(z_axis).normalized()
+        y_axis = z_axis.cross(x_axis).normalized()
+        obj.rotation_euler = Matrix((x_axis, y_axis, z_axis)).transposed().to_euler()
 
     light_specs = [
         ('CoolKey', Vector((1.8, 2.4, -2.6)), (0.76, 0.85, 1.00), 420.0, 2.0),
