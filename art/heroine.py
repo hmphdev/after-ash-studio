@@ -319,6 +319,7 @@ def palette(face_png, body_png):
         'coat': make_material('CoatCharcoal', '22252a', 0.91, 0.02, 0.18, 240),
         'coatSlate': make_material('CoatSlate', '31363e', 0.89, 0.03, 0.16, 230),
         'coatDark': make_material('CoatNearBlack', '191c21', 0.93, 0.01, 0.16, 210),
+        'cloth': make_material('Undersuit', '1b1e23', 0.94, 0.0, 0.20, 260),
         'leather': make_material('LeatherDark', '2a231e', 0.78, 0.02, 0.22, 160),
         'strap': make_material('LeatherStrap', '453428', 0.76, 0.02, 0.20, 170),
         'boot': make_material('BootLeather', '272120', 0.74, 0.03, 0.20, 150),
