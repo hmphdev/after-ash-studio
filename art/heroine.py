@@ -308,7 +308,7 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         (0.000, 1.310, -0.004, 0.158, 0.106, 0.0),
         (0.000, 1.392, 0.000, 0.150, 0.096, 0.0),
         (0.000, 1.428, 0.004, 0.092, 0.078, 0.0),
-    ], n=14, transform=U)])
+    ], n=14, transform=U)], M['coatSlate'])
     add('CoatShoulders', [
         ellipsoid_shell(U((0.145, 1.390, 0.000)), (0.068, 0.050, 0.072), U, n=10, rows=6),
         ellipsoid_shell(U((-0.145, 1.390, 0.000)), (0.068, 0.050, 0.072), U, n=10, rows=6),
