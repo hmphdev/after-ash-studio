@@ -46,31 +46,37 @@ def _ss(a, b, x):
     return t * t * (3.0 - 2.0 * t)
 
 
-def pose(p):
-    """Smooth contrapposto warp in scaled -Z-front coordinates."""
+def pose(p, drop_arms=True):
+    """Smooth contrapposto warp in scaled -Z-front coordinates.
+
+    ``drop_arms=False`` is used for torso-centred garments: the A-pose arm drop
+    rotates anything with |x| > 0.135, which would pinch the coat's waist and
+    sides instead of following the body's torso.
+    """
     x, y, z = float(p[0]), float(p[1]), float(p[2])
     # 1. Drop the source's wide A-pose arms down to a relaxed sword/freeside stance
-    s = 1.0 if x >= 0.0 else -1.0
-    w = _ss(0.135, 0.195, abs(x)) * _ss(0.88, 1.00, y)
-    dx, dy = x - s * 0.145, y - 1.345
-    ang = -s * 0.62 * w
-    ca, sa = cos(ang), sin(ang)
-    x = s * 0.145 + dx * ca - dy * sa
-    y = 1.345 + dx * sa + dy * ca
-    z = z - 0.045 * w * (1.0 if s < 0 else 0.25)
+    if drop_arms:
+        s = 1.0 if x >= 0.0 else -1.0
+        w = _ss(0.135, 0.195, abs(x)) * _ss(0.88, 1.00, y)
+        dx, dy = x - s * 0.145, y - 1.345
+        ang = -s * 0.62 * w
+        ca, sa = cos(ang), sin(ang)
+        x = s * 0.145 + dx * ca - dy * sa
+        y = 1.345 + dx * sa + dy * ca
+        z = z - 0.045 * w * (1.0 if s < 0 else 0.25)
     # 2. Upper-body counter-twist / shoulder tilt about waist y=0.90
     wu = _ss(0.86, 1.08, y)
-    q = Matrix.Rotation(0.06 * wu, 3, 'Z') @ Matrix.Rotation(0.11 * wu, 3, 'Y') @ Vector((x, y - 0.90, z))
+    q = Matrix.Rotation(0.09 * wu, 3, 'Z') @ Matrix.Rotation(0.16 * wu, 3, 'Y') @ Vector((x, y - 0.90, z))
     x, y, z = q.x, q.y + 0.90, q.z
     # 3. Hip shift toward the planted +X leg
-    x += 0.012 * _ss(0.70, 0.88, y) * (1.0 - _ss(0.92, 1.10, y))
+    x += 0.022 * _ss(0.70, 0.88, y) * (1.0 - _ss(0.92, 1.10, y))
     # 4. -X leg stepped forward with a slight outward angle
     wl = _ss(0.02, -0.05, x) * (1.0 - _ss(0.72, 0.92, y))
-    z -= 0.055 * wl
-    x -= 0.010 * wl
-    # 5. Subtle head turn/tilt
+    z -= 0.080 * wl
+    x -= 0.014 * wl
+    # 5. Head turned slightly toward camera + gentle tilt
     wh = _ss(1.46, 1.58, y)
-    q = Matrix.Rotation(-0.05 * wh, 3, 'Z') @ Matrix.Rotation(-0.08 * wh, 3, 'Y') @ Vector((x, y - 1.52, z))
+    q = Matrix.Rotation(-0.09 * wh, 3, 'Z') @ Matrix.Rotation(-0.13 * wh, 3, 'Y') @ Vector((x, y - 1.52, z))
     return Vector((q.x, q.y + 1.52, q.z))
 
 
@@ -215,6 +221,29 @@ def box_shell(center, half, chamfer=0.22, n_steps=2, transform=None):
             ring = [transform(p) for p in ring]
         rings.append(ring)
     return (rings, False)
+
+
+def skin_envelope_shells(offset=0.024):
+    """Outward-offset copy of the CC BY 4.0 body-skin triangles (neutral frame).
+
+    Using the base mesh's own topology and vertex normals guarantees that no
+    unpainted skin can poke through the dark fitted undersuit from any angle,
+    even under the stronger contrapposto warp. Hand/finger triangles are omitted
+    so the fingerless gloves still show bare fingertips; face/neck (material 0)
+    are untouched.
+    """
+    d = np.load(ASSETS / 'onizaki/base.npz', allow_pickle=False)
+    p = d['p'].astype(np.float64).copy()
+    p[:, 2] *= -1.0
+    p *= SCALE
+    n = d['n'].astype(np.float64).copy()
+    n[:, 2] *= -1.0
+    tri = d['i'].astype(np.int32)[:, [0, 2, 1]]
+    mat = d['material'].astype(np.int32)
+    keep = (mat == 1) & ~np.all(np.abs(p[tri, 0]) > 0.440, axis=1)
+    used, inv = np.unique(tri[keep].ravel(), return_inverse=True)
+    pos = p[used] + n[used] * offset
+    return [tuple(pose(row)) for row in pos], inv.reshape(-1, 3).tolist()
 
 
 def make_shells(name, shells, material, transform=None):
@@ -456,14 +485,33 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
     M = palette(face_png, ASSETS / 'onizaki/Character_Body.png')
     parts = []
 
-    def add(name, shells, mat):
-        obj = make_shells(name, shells, mat, transform=pose)
+    def pose_torso(p):
+        return pose(p, drop_arms=False)
+
+    def add(name, shells, mat, transform=pose):
+        obj = make_shells(name, shells, mat, transform=transform)
         parts.append(obj)
         return obj
+
+    def add_torso(name, shells, mat):
+        return add(name, shells, mat, transform=pose_torso)
 
     # Load the CC BY 4.0 anime base and fitted wardrobe first
     load_base(M, parts)
     load_wardrobe(M, parts)
+
+    # Fitted dark undersuit skin envelope: 2.4 cm outside all body skin,
+    # omitting fingers so the fingerless gloves still expose the fingertips.
+    env_v, env_f = skin_envelope_shells(0.024)
+    env_mesh = bpy.data.meshes.new('UndersuitEnvelope')
+    env_mesh.from_pydata(env_v, [], env_f)
+    env_mesh.materials.append(M['cloth'])
+    env_mesh.update()
+    env_obj = bpy.data.objects.new('UndersuitEnvelope', env_mesh)
+    bpy.context.scene.collection.objects.link(env_obj)
+    for poly in env_mesh.polygons:
+        poly.use_smooth = True
+    parts.append(env_obj)
 
     # Fit reference points in the neutral scaled frame (before pose warp)
     hand_l_neutral = Vector((-0.475, 1.045, 0.020))   # -X / screen-right sword hand
@@ -476,69 +524,95 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
     tip_c = guard_c + sword_dir * 0.650
 
     # --- 1. Tailored charcoal long coat bodice + shoulder yoke ---------------
-    # Sections fitted just outside the base body's waist (y~1.12, rx .104),
-    # chest (y~1.30, rx .117) and shoulders (y~1.35, rx .153).
-    add('CoatBodice', [vertical_shell([
-        (0.000, 0.875, 0.000, 0.176, 0.126, 0.0),
-        (0.000, 0.940, -0.015, 0.158, 0.118, 0.0),
-        (0.000, 1.010, -0.035, 0.132, 0.106, 0.0),
-        (0.000, 1.110, -0.046, 0.124, 0.100, 0.0),   # cinched waist
-        (0.000, 1.195, -0.040, 0.136, 0.110, 0.0),
-        (0.000, 1.285, -0.032, 0.148, 0.118, 0.0),   # chest
-        (0.000, 1.355, -0.010, 0.162, 0.104, 0.0),   # shoulder shelf
-        (0.000, 1.395, 0.005, 0.136, 0.092, 0.0),
-        (0.000, 1.422, 0.010, 0.082, 0.070, 0.0),
+    # Sections 2-4 cm outside the base body's waist, chest and shoulder shelf
+    # so the pose warp cannot reveal the skin envelope underneath.
+    add_torso('CoatBodice', [vertical_shell([
+        (0.000, 0.875, 0.006, 0.220, 0.152, 0.0),
+        (0.000, 0.940, -0.009, 0.202, 0.144, 0.0),
+        (0.000, 1.010, -0.029, 0.176, 0.132, 0.0),
+        (0.000, 1.110, -0.040, 0.168, 0.126, 0.0),   # cinched waist
+        (0.000, 1.195, -0.034, 0.180, 0.136, 0.0),
+        (0.000, 1.285, -0.026, 0.192, 0.144, 0.0),   # chest
+        (0.000, 1.355, -0.004, 0.206, 0.130, 0.0),   # shoulder shelf
+        (0.000, 1.395, 0.011, 0.180, 0.118, 0.0),
+        (0.000, 1.422, 0.016, 0.126, 0.096, 0.0),
     ], n=12, folds=0.016)], M['coatSlate'])
     # Dark undersuit covering pelvis (posed space, safely outside the base body)
     parts.append(make_shells('UndersuitPelvis', [vertical_shell([
-        (0.015, 0.720, -0.025, 0.155, 0.115, 0.0),
-        (0.015, 0.820, -0.030, 0.178, 0.130, 0.0),
-        (0.010, 0.900, -0.040, 0.180, 0.135, 0.0),
-        (0.005, 0.980, -0.045, 0.155, 0.120, 0.0),
-        (0.000, 1.030, -0.045, 0.130, 0.105, 0.0),
-    ], n=12)], M['cloth']))
-    add('FrontVest', [path_shell([
-        (Vector((0.000, 1.410, -0.072)), 0.058, 0.009),
-        (Vector((0.000, 1.310, -0.118)), 0.064, 0.009),
-        (Vector((0.000, 1.200, -0.126)), 0.056, 0.009),
-        (Vector((0.000, 1.110, -0.125)), 0.044, 0.008),
-        (Vector((0.000, 1.010, -0.118)), 0.044, 0.008),
-        (Vector((0.000, 0.900, -0.112)), 0.058, 0.007),
+        (0.015, 0.720, -0.019, 0.189, 0.135, 0.0),
+        (0.015, 0.820, -0.024, 0.212, 0.150, 0.0),
+        (0.010, 0.900, -0.034, 0.214, 0.155, 0.0),
+        (0.005, 0.980, -0.039, 0.189, 0.140, 0.0),
+        (0.000, 1.030, -0.039, 0.168, 0.125, 0.0),
+    ], n=12)], M['cloth'], transform=pose_torso))
+    # Dark front vest panel, set proud of the bodice front so it reads clearly
+    add_torso('FrontVest', [path_shell([
+        (Vector((0.000, 1.410, -0.104)), 0.058, 0.009),
+        (Vector((0.000, 1.310, -0.172)), 0.064, 0.009),
+        (Vector((0.000, 1.200, -0.178)), 0.056, 0.009),
+        (Vector((0.000, 1.110, -0.174)), 0.044, 0.008),
+        (Vector((0.000, 1.010, -0.169)), 0.044, 0.008),
+        (Vector((0.000, 0.900, -0.162)), 0.058, 0.007),
     ], Vector((1, 0, 0)), n=8, subdiv=2)], M['coatDark'])
-    # Sloped shoulder yoke + notched lapels framing the dark front vest
+    # Center-front vest seam + zipper track and pull
+    add_torso('FrontZipper', [path_shell([
+        (Vector((0.000, 1.340, -0.181)), 0.006, 0.0025),
+        (Vector((0.000, 1.220, -0.190)), 0.005, 0.0025),
+        (Vector((0.000, 1.100, -0.186)), 0.005, 0.0025),
+        (Vector((0.000, 0.980, -0.178)), 0.005, 0.0025),
+    ], Vector((1, 0, 0)), n=6, subdiv=2)], M['strap'])
+    add_torso('ZipperPull', [box_shell((0.000, 1.265, -0.193), (0.006, 0.012, 0.004), 0.3, 2)], M['brass'])
+    # Sloped shoulder yoke + clearly notched lapels framing the dark front vest
     yoke, lapels, piping = [], [], []
     for s in (-1, 1):
         yoke.append(path_shell([
-            (Vector((s * 0.048, 1.425, 0.000)), 0.026, 0.011),
-            (Vector((s * 0.105, 1.415, -0.020)), 0.032, 0.011),
-            (Vector((s * 0.155, 1.385, -0.015)), 0.028, 0.010),
-            (Vector((s * 0.185, 1.350, 0.000)), 0.014, 0.008),
+            (Vector((s * 0.048, 1.425, -0.012)), 0.026, 0.011),
+            (Vector((s * 0.110, 1.415, -0.032)), 0.032, 0.011),
+            (Vector((s * 0.165, 1.385, -0.027)), 0.028, 0.010),
+            (Vector((s * 0.200, 1.350, -0.012)), 0.014, 0.008),
         ], Vector((0, 0, 1)), n=8, subdiv=2))
         st = [
-            (Vector((s * 0.080, 1.425, -0.055)), 0.020, 0.009),
-            (Vector((s * 0.118, 1.380, -0.082)), 0.034, 0.009),
-            (Vector((s * 0.092, 1.300, -0.116)), 0.028, 0.008),
-            (Vector((s * 0.050, 1.210, -0.130)), 0.018, 0.006),
-            (Vector((s * 0.010, 1.125, -0.128)), 0.003, 0.003),
+            (Vector((s * 0.072, 1.425, -0.120)), 0.020, 0.009),
+            (Vector((s * 0.118, 1.395, -0.160)), 0.024, 0.009),
+            (Vector((s * 0.150, 1.355, -0.176)), 0.026, 0.009),  # notch outer peak
+            (Vector((s * 0.106, 1.328, -0.186)), 0.020, 0.009),  # notch step inward
+            (Vector((s * 0.090, 1.260, -0.190)), 0.022, 0.008),
+            (Vector((s * 0.048, 1.185, -0.190)), 0.018, 0.007),
+            (Vector((s * 0.012, 1.115, -0.183)), 0.003, 0.003),
         ]
         lapels.append(path_shell(st, Vector((1, 0, 0)), n=8, subdiv=2))
-        piping.append(path_shell([(p - Vector((0, 0, 1)) * 0.005, 0.0014, 0.0014)
+        piping.append(path_shell([(p - Vector((0, 0, 1)) * 0.008, 0.0022, 0.0022)
                                   for p, _, _ in st], Vector((1, 0, 0)), n=6, subdiv=2))
-    add('ShoulderYoke', yoke, M['coat'])
-    add('Lapels', lapels, M['coat'])
-    add('LapelPiping', piping, M['strap'])
-    add('StandCollar', [cloth_band_shell((0.000, 1.425, 0.005), 0.066, 0.062,
+    add_torso('ShoulderYoke', yoke, M['coat'])
+    add_torso('Lapels', lapels, M['coat'])
+    add_torso('LapelPiping', piping, M['strap'])
+    add_torso('StandCollar', [cloth_band_shell((0.000, 1.425, 0.011), 0.082, 0.078,
                                          0.010, 0.018, 16, 6, tilt=(0.12, 0, 0))], M['coatDark'])
+    # Three shallow coat fold ridges running down either flank of the front
+    folds = []
+    for s in (-1, 1):
+        folds.append(path_shell([
+            (Vector((s * 0.132, 1.355, -0.132)), 0.005, 0.004),
+            (Vector((s * 0.145, 1.250, -0.157)), 0.009, 0.005),
+            (Vector((s * 0.152, 1.160, -0.156)), 0.007, 0.004),
+            (Vector((s * 0.158, 1.065, -0.145)), 0.003, 0.003),
+        ], Vector((1, 0, 0)), n=6, subdiv=2))
+        folds.append(path_shell([
+            (Vector((s * 0.072, 1.290, -0.176)), 0.004, 0.003),
+            (Vector((s * 0.078, 1.205, -0.180)), 0.007, 0.004),
+            (Vector((s * 0.085, 1.125, -0.175)), 0.003, 0.003),
+        ], Vector((1, 0, 0)), n=6, subdiv=2))
+    add_torso('CoatFoldRidges', folds, M['coat'])
 
-    # Signature diagonal leather bandolier across the chest (p3)
-    add('Bandolier', [path_shell([
-        (Vector((-0.140, 1.375, -0.055)), 0.014, 0.006),
-        (Vector((-0.090, 1.295, -0.112)), 0.015, 0.006),
-        (Vector((-0.010, 1.200, -0.134)), 0.015, 0.006),
-        (Vector((0.060, 1.095, -0.122)), 0.014, 0.006),
-        (Vector((0.112, 0.995, -0.080)), 0.013, 0.006),
+    # Signature diagonal leather bandolier across the chest (p3), proud of lapels
+    add_torso('Bandolier', [path_shell([
+        (Vector((-0.165, 1.385, -0.085)), 0.016, 0.007),
+        (Vector((-0.115, 1.305, -0.178)), 0.017, 0.007),
+        (Vector((-0.025, 1.210, -0.197)), 0.017, 0.007),
+        (Vector((0.060, 1.100, -0.192)), 0.016, 0.007),
+        (Vector((0.125, 0.990, -0.145)), 0.015, 0.007),
     ], Vector((0.6, 0.8, 0)), n=6, subdiv=2)], M['strap'])
-    add('BandolierBuckle', buckle_shells((-0.052, 1.260, -0.128), 0.026, 0.020, 0.008, 0.004), M['brass'])
+    add_torso('BandolierBuckle', buckle_shells((-0.052, 1.260, -0.204), 0.028, 0.022, 0.009, 0.004), M['brass'])
 
     # --- 2. Continuous tailored coat sleeves (posed space, fitted to arms) ---
     sleeves = []
@@ -548,12 +622,12 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
     ):
         sh, el, wr = pose(sh_n), pose(el_n), pose(wr_n)
         sleeves.append(path_shell([
-            (sh + Vector((0, 0.030, 0)), 0.070, 0.066),
-            (sh, 0.064, 0.062),
-            (sh.lerp(el, 0.55), 0.054, 0.053),
-            (el, 0.047, 0.046),
-            (el.lerp(wr, 0.55), 0.040, 0.040),
-            (wr, 0.033, 0.034),
+            (sh + Vector((0, 0.030, 0)), 0.092, 0.088),
+            (sh, 0.086, 0.084),
+            (sh.lerp(el, 0.55), 0.076, 0.075),
+            (el, 0.069, 0.068),
+            (el.lerp(wr, 0.55), 0.062, 0.062),
+            (wr, 0.055, 0.056),
         ], Vector((0, 0, 1)), n=8, subdiv=2, pleats=1, pleat_depth=0.06))
     parts.append(make_shells('CoatSleeves', sleeves, M['coatSlate']))
     # Dark leather gloves over the base hands (posed space, wrist -> fingertips)
@@ -563,37 +637,37 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         hand = pose((s * 0.475, 1.045, 0.020))
         d = (hand - wr).normalized()
         glove_shells.append(path_shell([
-            (wr - d * 0.020, 0.038, 0.036),
-            (hand, 0.036, 0.026),
-            (hand + d * 0.065, 0.028, 0.016),
+            (wr - d * 0.030, 0.046, 0.044),
+            (hand, 0.042, 0.032),
+            (hand + d * 0.065, 0.030, 0.018),
         ], Vector((0, 0, 1)), n=8, subdiv=2))
     parts.append(make_shells('LeatherGloves', glove_shells, M['leather']))
 
     # --- 3. Cinched double belt, brass buckles, hip pouches ------------------
-    add('DoubleBelt', [
-        torus_shell((0.000, 1.060, -0.038), 0.124, 0.100, 0.007, 16, 5),
-        torus_shell((0.000, 1.018, -0.034), 0.122, 0.098, 0.007, 16, 5),
+    add_torso('DoubleBelt', [
+        torus_shell((0.000, 1.075, -0.038), 0.178, 0.162, 0.016, 16, 5),
+        torus_shell((0.000, 1.025, -0.034), 0.176, 0.160, 0.010, 16, 5),
     ], M['strap'])
-    add('BeltBuckles',
-        buckle_shells((0.000, 1.060, -0.138), 0.038, 0.024, 0.009, 0.004)
-        + buckle_shells((0.000, 1.018, -0.134), 0.038, 0.024, 0.009, 0.004),
+    add_torso('BeltBuckles',
+        buckle_shells((0.000, 1.075, -0.200), 0.038, 0.024, 0.009, 0.004)
+        + buckle_shells((0.000, 1.025, -0.194), 0.038, 0.024, 0.009, 0.004),
         M['brass'])
     pouches, rivets = [], []
     for px, py, pz, sx, sy, sz in [
-        (-0.145, 1.020, -0.015, 0.026, 0.036, 0.020),
-        (0.145, 1.020, -0.015, 0.026, 0.036, 0.020),
-        (-0.098, 0.995, -0.098, 0.019, 0.028, 0.016),
+        (-0.172, 1.020, -0.015, 0.026, 0.036, 0.020),
+        (0.172, 1.020, -0.015, 0.026, 0.036, 0.020),
+        (-0.118, 0.995, -0.118, 0.019, 0.028, 0.016),
     ]:
         pouches.append(box_shell((px, py, pz), (sx, sy, sz), 0.22, 2))
         pouches.append(box_shell((px, py + sy * 0.65, pz - sz * 0.25),
                                  (sx * 0.98, 0.007, sz * 1.05), 0.22, 2))
         rivets.append(ellipsoid_shell((px, py + sy * 0.65, pz - sz * 1.30),
                                       (0.0035, 0.0035, 0.003), None, 6, 4))
-    add('HipPouches', pouches, M['leather'])
-    add('PouchRivets', rivets, M['brass'])
+    add_torso('HipPouches', pouches, M['leather'])
+    add_torso('PouchRivets', rivets, M['brass'])
 
     # --- 4. Flared split coat skirt + pleated wind-raked cloak drapes --------
-    add('CoatSkirt', [
+    add_torso('CoatSkirt', [
         path_shell([
             (Vector((-0.075, 1.010, -0.065)), 0.030, 0.011),
             (Vector((-0.105, 0.900, -0.080)), 0.042, 0.010),
@@ -619,7 +693,7 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
             (Vector((0.175, 0.355, 0.210)), 0.018, 0.003),
         ], Vector((1, 0, 0)), n=10, subdiv=2, pleats=3, pleat_depth=0.30),
     ], M['coatDark'])
-    add('CloakDrapes', [
+    add_torso('CloakDrapes', [
         path_shell([
             (Vector((-0.085, 1.370, 0.085)), 0.022, 0.008),
             (Vector((-0.060, 1.180, 0.125)), 0.030, 0.007),
@@ -646,43 +720,41 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         ], Vector((1, 0, 0)), n=8, subdiv=2, pleats=3, pleat_depth=0.30),
     ], M['coatSlate'])
 
-    # --- 5. Dark leggings + thigh-high strapped boots (posed space) ----------
+    # --- 5. Dark leggings + tapered thigh-high strapped boots (posed space) --
     for s, tag in ((1, 'R'), (-1, 'L')):
-        hip = pose((s * 0.105, 0.860, -0.025))
-        knee = pose((s * 0.100, 0.470, -0.015))
-        ankle = pose((s * 0.085, 0.085, 0.000))
-        # Dark cloth legging under the boots, safely outside the base legs
-        hip.z -= 0.015
-        knee.z -= 0.015
-        ankle.z -= 0.010
+        # Centre-lines taken from the Onizaki leg cross-sections, 2-4 cm outside skin
+        hip = pose((s * 0.081, 0.860, -0.029))
+        knee = pose((s * 0.072, 0.470, -0.004))
+        ankle = pose((s * 0.064, 0.100, 0.024))
         parts.append(make_shells(f'Legging_{tag}', [path_shell([
-            (hip, 0.115, 0.110), (hip.lerp(knee, 0.45), 0.102, 0.100),
-            (knee, 0.084, 0.084), (knee.lerp(ankle, 0.5), 0.070, 0.068),
-            (ankle, 0.056, 0.056),
+            (hip, 0.106, 0.108), (hip.lerp(knee, 0.45), 0.092, 0.096),
+            (knee, 0.078, 0.086), (knee.lerp(ankle, 0.5), 0.066, 0.074),
+            (ankle, 0.056, 0.062),
         ], Vector((1, 0, 0)), n=10, subdiv=2)], M['cloth']))
         boot_top = hip.lerp(knee, 0.16)
         parts.append(make_shells(f'BootUpper_{tag}', [path_shell([
-            (boot_top, 0.118, 0.113),
-            (boot_top.lerp(knee, 0.50), 0.106, 0.102),
-            (knee + Vector((0, 0.014, 0)), 0.088, 0.085),
+            (boot_top, 0.106, 0.110),
+            (boot_top.lerp(knee, 0.50), 0.096, 0.100),
+            (knee + Vector((0, 0.014, 0)), 0.082, 0.090),
         ], Vector((1, 0, 0)), n=10, subdiv=2, pleats=1, pleat_depth=0.06)], M['boot']))
+        # Tapered shafts: ~15-20% slimmer than the earlier cylindrical boots
         parts.append(make_shells(f'BootShin_{tag}', [path_shell([
-            (knee - Vector((0, 0.008, 0)), 0.086, 0.084),
-            (knee.lerp(ankle, 0.45), 0.078, 0.076),
-            (ankle, 0.062, 0.062),
+            (knee - Vector((0, 0.008, 0)), 0.080, 0.088),
+            (knee.lerp(ankle, 0.45), 0.068, 0.076),
+            (ankle, 0.058, 0.064),
         ], Vector((1, 0, 0)), n=10, subdiv=2)], M['boot']))
         parts.append(make_shells(f'BootStraps_{tag}', [
-            torus_shell(boot_top + Vector((0, 0.005, 0)), 0.116, 0.111, 0.007, 12, 5),
-            torus_shell(knee + Vector((0, 0.005, 0)), 0.086, 0.083, 0.007, 12, 5),
+            torus_shell(boot_top + Vector((0, 0.005, 0)), 0.104, 0.108, 0.007, 12, 5),
+            torus_shell(knee + Vector((0, 0.005, 0)), 0.080, 0.086, 0.007, 12, 5),
             path_shell([
-                (boot_top.lerp(knee, 0.35) + Vector((-0.086, 0.005, -0.102)), 0.006, 0.004),
+                (boot_top.lerp(knee, 0.35) + Vector((-0.078, 0.005, -0.102)), 0.006, 0.004),
                 (boot_top.lerp(knee, 0.35) + Vector((0, 0, -0.112)), 0.006, 0.004),
-                (boot_top.lerp(knee, 0.35) + Vector((0.086, -0.005, -0.102)), 0.006, 0.004),
+                (boot_top.lerp(knee, 0.35) + Vector((0.078, -0.005, -0.102)), 0.006, 0.004),
             ], Vector((0, 1, 0)), n=6, subdiv=2),
             path_shell([
-                (knee.lerp(ankle, 0.30) + Vector((-0.068, 0, -0.074)), 0.005, 0.004),
+                (knee.lerp(ankle, 0.30) + Vector((-0.062, 0, -0.074)), 0.005, 0.004),
                 (knee.lerp(ankle, 0.30) + Vector((0, 0, -0.082)), 0.006, 0.004),
-                (knee.lerp(ankle, 0.30) + Vector((0.068, 0, -0.074)), 0.005, 0.004),
+                (knee.lerp(ankle, 0.30) + Vector((0.062, 0, -0.074)), 0.005, 0.004),
             ], Vector((0, 1, 0)), n=6, subdiv=2),
         ], M['strap']))
         parts.append(make_shells(f'BootBuckles_{tag}',
@@ -693,14 +765,23 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
     # --- 6. Thin crimson streaming ribbons from the fitted scarf wrap -------
     # Built in posed space (no second pose warp) from the posed neck anchor.
     scarf_root = pose((0.055, 1.400, -0.070))
-    # Two soft flattened cloth folds hugging the neck over the mara scarf wrap
+    # Three overlapping cloth folds hugging the neck over the mara scarf wrap,
+    # plus a draped front cross-fold so the wrap reads as layered fabric.
     neck_c = pose((0.000, 1.395, -0.025))
     parts.append(make_shells('ScarfFolds', [
         cloth_band_shell(neck_c, 0.093, 0.088, 0.009, 0.019, 18, 6,
                          tilt=(0.14, 0.03, 0), wave=0.005, phase=0.4),
         cloth_band_shell(neck_c + Vector((0, -0.020, 0)), 0.088, 0.083, 0.008, 0.015,
                          18, 6, tilt=(0.22, -0.04, 0.03), wave=0.004, phase=1.8),
+        cloth_band_shell(neck_c + Vector((0.004, 0.013, -0.010)), 0.099, 0.096, 0.010, 0.016,
+                         18, 6, tilt=(0.30, -0.06, -0.05), wave=0.006, phase=2.7),
     ], M['scarf']))
+    parts.append(make_shells('ScarfCrossFold', [path_shell([
+        (neck_c + Vector((-0.088, 0.014, -0.040)), 0.015, 0.006),
+        (neck_c + Vector((-0.032, -0.008, -0.094)), 0.019, 0.007),
+        (neck_c + Vector((0.044, -0.014, -0.088)), 0.016, 0.006),
+        (neck_c + Vector((0.096, 0.006, -0.038)), 0.010, 0.004),
+    ], Vector((0, 1, 0)), n=8, subdiv=2)], M['scarfShade']))
     ribbons = []
     for spec in (
         [(0.00, 0.00, 0.00, .011, .0028), (0.09, 0.018, -0.030, .010, .0026),
