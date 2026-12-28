@@ -95,7 +95,7 @@ def path_shell(stations, width_axis, n=10):
     return (rings, False)
 
 
-def vertical_shell(sections, n=12, transform=None):
+def vertical_shell(sections, mat, n=12, transform=None):
     """Loft horizontal elliptical rings: (x, y, z, rx, rz, yaw)."""
     rings = []
     for x, y, z, rx, rz, yaw in sections:
@@ -308,7 +308,7 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         (0.000, 1.310, -0.004, 0.158, 0.106, 0.0),
         (0.000, 1.392, 0.000, 0.150, 0.096, 0.0),
         (0.000, 1.428, 0.004, 0.092, 0.078, 0.0),
-    ], M['coatSlate'], n=14, transform=U)])
+    ], n=14, transform=U)])
     add('CoatShoulders', [
         ellipsoid_shell(U((0.145, 1.390, 0.000)), (0.068, 0.050, 0.072), U, n=10, rows=6),
         ellipsoid_shell(U((-0.145, 1.390, 0.000)), (0.068, 0.050, 0.072), U, n=10, rows=6),
@@ -465,7 +465,7 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         (0.000, 0.185, 0.008, 0.089, 0.095, 0),
         (0.000, 0.214, 0.012, 0.054, 0.060, 0),
         (0.000, 0.226, 0.012, 0.012, 0.014, 0),
-    ], M['skin'], n=16, transform=H),
+    ], n=16, transform=H),
         ellipsoid_shell((-0.099, 0.080, 0.006), (0.012, 0.028, 0.018), H, n=8, rows=5),
         ellipsoid_shell((0.099, 0.080, 0.006), (0.012, 0.028, 0.018), H, n=8, rows=5),
         path_shell([
