@@ -843,12 +843,12 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         obj.data.update()
     pts = list(all_points())
     height = max(p.y for p in pts)
-    if not (1.705 <= height <= 1.738):
-        scale = 1.732 / height
-        for obj in parts:
-            for v in obj.data.vertices:
-                v.co *= scale
-            obj.data.update()
+    assert 1.65 <= height <= 1.85, f'unexpected pre-normalisation height {height:.4f}'
+    scale = 1.732 / height
+    for obj in parts:
+        for v in obj.data.vertices:
+            v.co *= scale
+        obj.data.update()
 
     # Recompute final bounds / counts / materials
     pts = list(all_points())
