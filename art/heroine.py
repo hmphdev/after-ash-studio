@@ -770,6 +770,13 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
             (face_f + Vector((-0.120, -0.015, 0.020)), 0.009, 0.005),
             (face_f + Vector((-0.105, -0.070, 0.035)), 0.0015, 0.002),
         ], Vector((1, 0, 0)), n=8, subdiv=2),
+        # Central forehead lock closing the part gap above the brows
+        path_shell([
+            (head_c + Vector((-0.010, 0.090, -0.060)), 0.022, 0.009),
+            (face_f + Vector((0.025, 0.080, -0.010)), 0.018, 0.007),
+            (face_f + Vector((-0.015, 0.070, 0.000)), 0.012, 0.006),
+            (face_f + Vector((-0.050, 0.055, 0.012)), 0.0015, 0.002),
+        ], Vector((0, 1, 0)), n=8, subdiv=2),
     ]
     parts.append(make_shells('HairFringeCap', cap_shells, M['hair']))
 
