@@ -95,7 +95,7 @@ def path_shell(stations, width_axis, n=10):
     return (rings, False)
 
 
-def vertical_shell(sections, mat, n=12, transform=None):
+def vertical_shell(sections, n=12, transform=None):
     """Loft horizontal elliptical rings: (x, y, z, rx, rz, yaw)."""
     rings = []
     for x, y, z, rx, rz, yaw in sections:
