@@ -1,70 +1,85 @@
-"""After Ash — procedural heroine asset studio (likeness pass).
+"""After Ash — CC BY 4.0 Onizaki-base heroine asset studio.
 
-Executed ONLY by the GitHub Actions Blender job (bpy==4.3.0 on ubuntu-24.04).
-Never run Blender locally.
+Executed ONLY by the GitHub Actions Blender job (bpy==4.3.0, numpy<2, Pillow
+on ubuntu-24.04). Never run Blender locally.
+
+Base mesh & textures: "Genshin Style Anime Female Base Mesh For Blender" by
+David Onizaki (@donizaki), CC BY 4.0. See assets/onizaki/THIRD_PARTY.md.
+Wardrobe parts: assets/wardrobe/mara.npz and mara_stage.npz (fitted to base).
 
 Coordinate contract (matches native/src/scene/figure.cpp):
   right-handed, metres, +Y up, GL_CCW, figure front = -Z, sole at y = 0,
-  height 1.70-1.74 m, contrapposto stance (weight on +X leg, hip/shoulder twist).
-  Facing -Z, world +X is screen LEFT from a front camera at -Z, and world -X
-  is screen RIGHT. Therefore the crimson scarf streams toward +X and the sword
-  held in the -X hand angles down toward -X (screen right).
+  height 1.732 m, contrapposto stance. Source +Z forward is flipped to -Z
+  with reversed triangle winding; uniform scale 1.732 / source_height.
 
 Exports:
-  out/heroine.glb              glTF 2.0 binary, PBR, coordinates preserved (export_yup=False)
+  out/heroine.glb              glTF 2.0 binary, PBR + embedded painted face/body textures
   out/heroine.blend            editable Blender 4.3 scene
-  out/heroine_manifest.json    bounds, part/tri counts, materials, conventions
+  out/heroine_manifest.json    bounds, part/tri counts, materials, attribution, conventions
   out/heroine_{front,three_quarter,side,back}.png   Cycles CPU studio previews
 """
 from __future__ import annotations
 
 import json
+import math
 import random
 from math import cos, pi, sin
 from pathlib import Path
 
 import bpy
+import numpy as np
 from mathutils import Matrix, Vector
+from PIL import Image
 
 SEED = 20261228
-
-# ----------------------------------------------------------------------------
-# Posed contrapposto frame (+Y up, front -Z, waist pivot y = 0.98)
-# ----------------------------------------------------------------------------
-WAIST = Vector((0.0, 0.98, 0.0))
-HEAD_PIVOT = Vector((0.0, 1.50, 0.0))
-R_UP3 = (Matrix.Rotation(0.16, 3, 'Y') @ Matrix.Rotation(0.075, 3, 'Z')).to_3x3()
-R_HEAD3 = (R_UP3 @ Matrix.Rotation(-0.09, 3, 'Y')
-           @ Matrix.Rotation(-0.06, 3, 'Z')
-           @ Matrix.Rotation(0.04, 3, 'X'))
-
-
-def U(p):
-    """Upper-body contrapposto transform (waist pivot; hips counter-shift)."""
-    return WAIST + R_UP3 @ (Vector(p) - WAIST)
-
-
-def Uv(p):
-    return (R_UP3 @ Vector(p)).normalized()
-
-
-def H(p):
-    """Head-local coordinates (origin at head pivot, tilted/turned slightly)."""
-    return U(HEAD_PIVOT) + R_HEAD3 @ Vector(p)
-
-
-def Hv(p):
-    return (R_HEAD3 @ Vector(p)).normalized()
+ROOT = Path(__file__).resolve().parent.parent
+ASSETS = ROOT / 'assets'
+SCALE = 1.732 / 1.934694  # Onizaki base source height -> 1.732 m
 
 
 # ----------------------------------------------------------------------------
-# Closed lofted-shell builders (no bmesh: pip bpy wheel omits the bmesh module)
+# Shared procedural contrapposto warp — applied to base, wardrobe AND coat so
+# every part stays fitted without a rig.
+# ----------------------------------------------------------------------------
+def _ss(a, b, x):
+    t = max(0.0, min(1.0, (x - a) / (b - a)))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def pose(p):
+    """Smooth contrapposto warp in scaled -Z-front coordinates."""
+    x, y, z = float(p[0]), float(p[1]), float(p[2])
+    # 1. Drop the source's wide A-pose arms down to a relaxed sword/freeside stance
+    s = 1.0 if x >= 0.0 else -1.0
+    w = _ss(0.135, 0.195, abs(x)) * _ss(0.88, 1.00, y)
+    dx, dy = x - s * 0.145, y - 1.345
+    ang = -s * 0.62 * w
+    ca, sa = cos(ang), sin(ang)
+    x = s * 0.145 + dx * ca - dy * sa
+    y = 1.345 + dx * sa + dy * ca
+    z = z - 0.045 * w * (1.0 if s < 0 else 0.25)
+    # 2. Upper-body counter-twist / shoulder tilt about waist y=0.90
+    wu = _ss(0.86, 1.08, y)
+    q = Matrix.Rotation(0.06 * wu, 3, 'Z') @ Matrix.Rotation(0.11 * wu, 3, 'Y') @ Vector((x, y - 0.90, z))
+    x, y, z = q.x, q.y + 0.90, q.z
+    # 3. Hip shift toward the planted +X leg
+    x += 0.012 * _ss(0.70, 0.88, y) * (1.0 - _ss(0.92, 1.10, y))
+    # 4. -X leg stepped forward with a slight outward angle
+    wl = _ss(0.02, -0.05, x) * (1.0 - _ss(0.72, 0.92, y))
+    z -= 0.055 * wl
+    x -= 0.010 * wl
+    # 5. Subtle head turn/tilt
+    wh = _ss(1.46, 1.58, y)
+    q = Matrix.Rotation(-0.05 * wh, 3, 'Z') @ Matrix.Rotation(-0.08 * wh, 3, 'Y') @ Vector((x, y - 1.52, z))
+    return Vector((q.x, q.y + 1.52, q.z))
+
+
+# ----------------------------------------------------------------------------
+# Lofted-shell builders (no bmesh: pip bpy wheel omits the bmesh module)
 # ----------------------------------------------------------------------------
 def ellipse_ring(center, u, v, ru, rv, n=10):
-    return [
-        center + u * (ru * cos(2 * pi * k / n)) + v * (rv * sin(2 * pi * k / n))
-        for k in range(n)
-    ]
+    return [center + u * (ru * cos(2 * pi * k / n)) + v * (rv * sin(2 * pi * k / n))
+            for k in range(n)]
 
 
 def _cr(p0, p1, p2, p3, t):
@@ -73,8 +88,7 @@ def _cr(p0, p1, p2, p3, t):
                   + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t)
 
 
-def smooth_stations(stations, subdiv=3):
-    """Catmull-Rom resample of (center, half_width, half_thickness)."""
+def smooth_stations(stations, subdiv=2):
     if subdiv <= 1 or len(stations) < 3:
         return list(stations)
     n = len(stations)
@@ -92,12 +106,9 @@ def smooth_stations(stations, subdiv=3):
     return out
 
 
-def path_shell(stations, width_axis, n=10, subdiv=3, pleats=0, pleat_depth=0.0):
-    """Smooth tapered elliptical loft along a curved spine with optional pleats."""
+def path_shell(stations, width_axis, n=8, subdiv=2, pleats=0, pleat_depth=0.0):
     stations = smooth_stations(stations, subdiv)
-    rings = []
-    count = len(stations)
-    w0 = Vector(width_axis)
+    rings, count, w0 = [], len(stations), Vector(width_axis)
     for i, (c, ru, rv) in enumerate(stations):
         c = Vector(c)
         if i == 0:
@@ -123,13 +134,12 @@ def path_shell(stations, width_axis, n=10, subdiv=3, pleats=0, pleat_depth=0.0):
     return (rings, False)
 
 
-def vertical_shell(sections, n=14, transform=None, folds=0.0):
-    """Loft horizontal elliptical rings: (x, y, z, rx, rz, yaw)."""
+def vertical_shell(sections, n=12, transform=None, folds=0.0):
     rings = []
     for x, y, z, rx, rz, yaw in sections:
         c = Vector((x, y, z))
         u = Vector((cos(yaw), 0, sin(yaw)))
-        v = Vector((sin(yaw), 0, -cos(yaw)))  # u x v = +Y, matching ascending rings
+        v = Vector((sin(yaw), 0, -cos(yaw)))  # u x v = +Y
         ring = ellipse_ring(c, u, v, max(rx, 0.0006), max(rz, 0.0006), n)
         if folds:
             for k in range(n):
@@ -141,7 +151,7 @@ def vertical_shell(sections, n=14, transform=None, folds=0.0):
     return (rings, False)
 
 
-def torus_shell(center, rx, rz, tube, n_ring=18, n_tube=6, transform=None, tilt=(0, 0, 0)):
+def torus_shell(center, rx, rz, tube, n_ring=16, n_tube=5, transform=None, tilt=(0, 0, 0)):
     tilt_m = (Matrix.Rotation(tilt[0], 3, 'X') @ Matrix.Rotation(tilt[1], 3, 'Y')
               @ Matrix.Rotation(tilt[2], 3, 'Z'))
     rings = []
@@ -158,9 +168,8 @@ def torus_shell(center, rx, rz, tube, n_ring=18, n_tube=6, transform=None, tilt=
 
 
 def cloth_band_shell(center, rx, rz, half_radial, half_height,
-                     n_ring=22, n_tube=8, transform=None, tilt=(0, 0, 0),
-                     wave=0.005, phase=0.0):
-    """Flattened, softly creased cloth collar loop (not a round torus)."""
+                     n_ring=18, n_tube=6, transform=None, tilt=(0, 0, 0),
+                     wave=0.004, phase=0.0):
     tilt_m = (Matrix.Rotation(tilt[0], 3, 'X') @ Matrix.Rotation(tilt[1], 3, 'Y')
               @ Matrix.Rotation(tilt[2], 3, 'Z'))
     rings = []
@@ -169,41 +178,34 @@ def cloth_band_shell(center, rx, rz, half_radial, half_height,
         c = Vector(center) + tilt_m @ Vector((rx * cos(a), wave * sin(2 * a + phase), rz * sin(a)))
         radial = (tilt_m @ Vector((cos(a), 0, sin(a)))).normalized()
         up = (tilt_m @ Vector((0, 1, 0))).normalized()
-        # radial x up = loop tangent -> outward winding
         rings.append(ellipse_ring(c, radial, up, half_radial, half_height, n_tube))
     if transform is not None:
         rings = [[transform(p) for p in ring] for ring in rings]
     return (rings, True)
 
 
-def ellipsoid_shell(center, radii, transform=None, n=10, rows=6):
-    c0 = Vector(center)
-    rx, ry, rz = radii
+def ellipsoid_shell(center, radii, transform=None, n=8, rows=5):
+    c0, (rx, ry, rz) = Vector(center), radii
     rings = []
     for j in range(rows + 1):
         t = -pi / 2 + 0.08 + (pi - 0.16) * j / rows
         r = cos(t)
-        ring = [
-            c0 + Vector((rx * r * cos(2 * pi * k / n), ry * sin(t), rz * r * sin(2 * pi * k / n)))
-            for k in range(n)
-        ]
+        ring = [c0 + Vector((rx * r * cos(2 * pi * k / n), ry * sin(t), rz * r * sin(2 * pi * k / n)))
+                for k in range(n)]
         if transform is not None:
             ring = [transform(p) for p in ring]
         rings.append(ring)
     return (rings, False)
 
 
-def box_shell(center, half, chamfer=0.22, n_steps=3, transform=None):
-    """Soft chamfered leather pouch / buckle bar loft along Y."""
+def box_shell(center, half, chamfer=0.22, n_steps=2, transform=None):
     c0 = Vector(center)
     hx, hy, hz = half
     q = chamfer
-    outline = [
-        Vector((hx, 0, hz * (1 - q))), Vector((hx * (1 - q), 0, hz)),
-        Vector((-hx * (1 - q), 0, hz)), Vector((-hx, 0, hz * (1 - q))),
-        Vector((-hx, 0, -hz * (1 - q))), Vector((-hx * (1 - q), 0, -hz)),
-        Vector((hx * (1 - q), 0, -hz)), Vector((hx, 0, -hz * (1 - q))),
-    ]
+    outline = [Vector((hx, 0, hz * (1 - q))), Vector((hx * (1 - q), 0, hz)),
+               Vector((-hx * (1 - q), 0, hz)), Vector((-hx, 0, hz * (1 - q))),
+               Vector((-hx, 0, -hz * (1 - q))), Vector((-hx * (1 - q), 0, -hz)),
+               Vector((hx * (1 - q), 0, -hz)), Vector((hx, 0, -hz * (1 - q)))]
     rings = []
     for j in range(n_steps):
         f = -1.0 + 2.0 * j / (n_steps - 1)
@@ -215,14 +217,14 @@ def box_shell(center, half, chamfer=0.22, n_steps=3, transform=None):
     return (rings, False)
 
 
-def make_shells(name, shells, material, smooth=True):
-    """One closed manifold mesh object from lofted shells (analytic outward winding)."""
+def make_shells(name, shells, material, transform=None):
     verts, faces = [], []
     for rings, closed_loop in shells:
         n = len(rings[0])
         start = len(verts)
         for ring in rings:
-            verts.extend(tuple(p) for p in ring)
+            for p in ring:
+                verts.append(tuple(transform(p) if transform is not None else p))
         spans = len(rings) if closed_loop else len(rings) - 1
         for i in range(spans):
             i1 = (i + 1) % len(rings)
@@ -240,9 +242,8 @@ def make_shells(name, shells, material, smooth=True):
     mesh.update()
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
-    if smooth:
-        for poly in mesh.polygons:
-            poly.use_smooth = True
+    for poly in mesh.polygons:
+        poly.use_smooth = True
     return obj
 
 
@@ -258,8 +259,7 @@ def buckle_shells(center, w, h, d, bar, transform=None):
 
 
 # ----------------------------------------------------------------------------
-# Matte PBR materials with subtle procedural weave/grain (studio preview only;
-# glTF exports clean baseColor/roughness/metallic)
+# Matte PBR palette + procedural fabric weave/grain
 # ----------------------------------------------------------------------------
 def srgb_hex(hexcode):
     def conv(v):
@@ -295,28 +295,150 @@ def make_material(name, hexcode, roughness=0.90, metallic=0.0, grain=0.0, scale=
     return m
 
 
-def palette():
+def make_texture_material(name, png_path, roughness=0.88):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    bs = nt.nodes.get('Principled BSDF')
+    bs.inputs['Roughness'].default_value = roughness
+    if 'Specular IOR Level' in bs.inputs:
+        bs.inputs['Specular IOR Level'].default_value = 0.22
+    tex = nt.nodes.new('ShaderNodeTexImage')
+    tex.image = bpy.data.images.load(str(png_path), check_existing=True)
+    nt.links.new(tex.outputs['Color'], bs.inputs['Base Color'])
+    return m
+
+
+def palette(face_png, body_png):
     return {
         'coat': make_material('CoatCharcoal', '22252a', 0.91, 0.02, 0.18, 240),
-        'coatSlate': make_material('CoatSlate', '2f333a', 0.89, 0.03, 0.16, 230),
-        'coatDark': make_material('CoatNearBlack', '181b20', 0.93, 0.01, 0.16, 210),
-        'cloth': make_material('Undersuit', '1b1e23', 0.94, 0.0, 0.20, 260),
-        'leather': make_material('LeatherDark', '2b241f', 0.78, 0.02, 0.22, 160),
-        'strap': make_material('LeatherStrap', '463529', 0.76, 0.02, 0.20, 170),
-        'boot': make_material('BootLeather', '282220', 0.74, 0.03, 0.20, 150),
+        'coatSlate': make_material('CoatSlate', '31363e', 0.89, 0.03, 0.16, 230),
+        'coatDark': make_material('CoatNearBlack', '191c21', 0.93, 0.01, 0.16, 210),
+        'leather': make_material('LeatherDark', '2a231e', 0.78, 0.02, 0.22, 160),
+        'strap': make_material('LeatherStrap', '453428', 0.76, 0.02, 0.20, 170),
+        'boot': make_material('BootLeather', '272120', 0.74, 0.03, 0.20, 150),
         'sole': make_material('BootSole', '141517', 0.92, 0.0, 0.10, 120),
-        'scarf': make_material('ScarfCrimson', '9e2027', 0.94, 0.0, 0.24, 300),
-        'scarfShade': make_material('ScarfFold', '7e1920', 0.95, 0.0, 0.24, 300),
-        'hair': make_material('HairDark', '14151a', 0.62, 0.04, 0.08, 260),
-        'skin': make_material('SkinPale', 'd9bcab', 0.84, 0.0, 0.04, 320),
-        'skinShade': make_material('SkinShade', 'b99282', 0.88, 0.0, 0.04, 320),
-        'eyeWhite': make_material('EyeSclera', 'e8e3dc', 0.52, 0.0),
-        'eyeIris': make_material('EyeIris', '14171d', 0.40, 0.0),
-        'lip': make_material('LipRose', '8d4b50', 0.72, 0.0),
+        'scarf': make_material('ScarfCrimson', 'a8232b', 0.94, 0.0, 0.24, 300),
+        'scarfShade': make_material('ScarfFold', '831b22', 0.95, 0.0, 0.24, 300),
+        'hair': make_material('HairCharcoal', '16171c', 0.64, 0.04, 0.08, 260),
         'iron': make_material('IronDark', '22262c', 0.48, 0.84, 0.06, 140),
         'steel': make_material('SteelEdge', '6f7882', 0.36, 0.88),
         'brass': make_material('BrassTrim', '997746', 0.46, 0.82, 0.05, 140),
+        'face': make_texture_material('OnizakiFace', face_png, 0.86),
+        'body': make_texture_material('OnizakiBody', body_png, 0.86),
     }
+
+
+def stage_material(name, M):
+    """Recolour fitted mara_stage/mara parts to the After Ash charcoal/crimson palette."""
+    low = name.lower()
+    if 'brass' in low or 'clasp' in low or 'keeper' in low:
+        return M['brass']
+    if 'hair' in low:
+        return M['hair']
+    if 'scarf' in low:
+        return M['scarf']
+    if 'sole' in low:
+        return M['sole']
+    if 'girdle' in low or 'glovelet' in low or 'leather' in low or 'cuffbinding' in low:
+        return M['leather']
+    if 'strap' in low or 'stay' in low or 'garter' in low or 'welt' in low:
+        return M['strap']
+    if 'ink' in low or 'oxblood' in low:
+        return M['coatDark']
+    return M['coat']
+
+
+# ----------------------------------------------------------------------------
+# Load CC BY 4.0 Onizaki base + fitted wardrobe buffers
+# ----------------------------------------------------------------------------
+def load_base(M, parts):
+    """Build the textured Onizaki base mesh (Z-flip + winding flip + scale + pose)."""
+    d = np.load(ASSETS / 'onizaki/base.npz', allow_pickle=False)
+    p = d['p'].astype(np.float64).copy()
+    p[:, 2] *= -1.0
+    p *= SCALE
+    uv = d['uv'].astype(np.float32)
+    tri = d['i'].astype(np.int32)[:, [0, 2, 1]]  # reflection -> reverse winding
+    mat = d['material'].astype(np.int32)
+    verts = []
+    for v in p:
+        verts.append(tuple(pose(v)))
+    mesh = bpy.data.meshes.new('OnizakiBase')
+    mesh.from_pydata(verts, [], tri.tolist())
+    mesh.materials.append(M['face'])   # 0: Head Skin
+    mesh.materials.append(M['body'])   # 1: Body Skin
+    uv_layer = mesh.uv_layers.new(name='UVMap')
+    for poly in mesh.polygons:
+        poly.material_index = int(mat[poly.index])
+        poly.use_smooth = True
+        for li in poly.loop_indices:
+            uv_layer.data[li].uv = (float(uv[mesh.loops[li].vertex_index, 0]),
+                                    float(uv[mesh.loops[li].vertex_index, 1]))
+    mesh.update()
+    obj = bpy.data.objects.new('OnizakiBase', mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    parts.append(obj)
+
+
+def load_wardrobe(M, parts):
+    """Load selected fitted hair/scarf/wardrobe parts from mara_stage / mara."""
+    wanted = [
+        # Anime hair cap, full 8-lock fringe, temple strands, crown wisp, keeper
+        ('mara_stage', 'head_hair_crown'),
+        ('mara_stage', 'head_hair_wisp_crown'),
+        ('mara_stage', 'head_brass_keeper'),
+    ]
+    wanted += [('mara_stage', f'head_hair_bang{i:02d}') for i in range(8)]
+    wanted += [('mara_stage', f'head_hair_temple{i:02d}') for i in (0, 1, 3, 4)]
+    wanted += [
+        # Fitted boots, shin guards, garters, gloves, cuffs and hip basque
+        ('mara_stage', 'footL_leather_Upper'), ('mara_stage', 'footL_sole_Platform'),
+        ('mara_stage', 'footR_leather_Upper'), ('mara_stage', 'footR_sole_Platform'),
+        ('mara_stage', 'shinL_leather_Shaft'), ('mara_stage', 'shinR_leather_Shaft'),
+        ('mara_stage', 'thighL_ink_StockingGarter'), ('mara_stage', 'thighR_ink_StockingGarter'),
+        ('mara_stage', 'upperarmL_plum_Glovelet'), ('mara_stage', 'upperarmR_plum_Glovelet'),
+        ('mara_stage', 'forearmL_ink_Cuff'), ('mara_stage', 'forearmL_brass_Cufflink'),
+        ('mara_stage', 'forearmR_ink_Cuff'), ('mara_stage', 'forearmR_brass_Cufflink'),
+        ('mara_stage', 'hips_ink_Basque'),
+        # Layered crimson scarf wrap/knot/tail and leather hip girdle
+        ('mara', 'torso_scarf_wrap'), ('mara', 'torso_scarf_knot'),
+        ('mara', 'scarf_scarf_tail'), ('mara', 'hips_leather_girdle'),
+        ('mara', 'hips_brass_clasp'),
+    ]
+    cache = {}
+    for src, name in wanted:
+        if src not in cache:
+            cache[src] = np.load(ASSETS / f'wardrobe/{src}.npz', allow_pickle=False)
+        d = cache[src]
+        v = d[name + '_v'].astype(np.float64).copy()
+        v[:, 2] *= -1.0
+        v *= SCALE
+        tri = d[name + '_i'].astype(np.int32)[:, [0, 2, 1]]
+        verts = [tuple(pose(row[:3])) for row in v]
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(verts, [], tri.tolist())
+        mesh.materials.append(stage_material(name, M))
+        mesh.update()
+        obj = bpy.data.objects.new(name, mesh)
+        bpy.context.scene.collection.objects.link(obj)
+        for poly in mesh.polygons:
+            poly.use_smooth = True
+        parts.append(obj)
+
+
+def prepare_dark_eyes(out: Path) -> Path:
+    """Copy Character_Face.png with grey iris pixels darkened to match p3."""
+    src = ASSETS / 'onizaki/Character_Face.png'
+    dst = out / 'Character_Face_dark.png'
+    im = Image.open(src).convert('RGB')
+    arr = np.array(im)
+    mask = ((np.abs(arr[:, :, 0].astype(np.int16) - 166) <= 6)
+            & (np.abs(arr[:, :, 1].astype(np.int16) - 151) <= 6)
+            & (np.abs(arr[:, :, 2].astype(np.int16) - 144) <= 6))
+    arr[mask] = (26, 30, 38)
+    Image.fromarray(arr).save(dst)
+    return dst
 
 
 # ----------------------------------------------------------------------------
@@ -328,590 +450,296 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
     scene = bpy.context.scene
     scene.unit_settings.system = 'METRIC'
     scene.unit_settings.scale_length = 1.0
-    M = palette()
+    face_png = prepare_dark_eyes(out)
+    M = palette(face_png, ASSETS / 'onizaki/Character_Body.png')
     parts = []
 
-    def add(name, shells, mat, smooth=True):
-        obj = make_shells(name, shells, mat, smooth=smooth)
+    def add(name, shells, mat):
+        obj = make_shells(name, shells, mat, transform=pose)
         parts.append(obj)
         return obj
 
-    # --- Posed skeleton (clear contrapposto S-curve) ------------------------
-    # Weight on +X leg (screen left); -X leg stepped forward with bent knee.
-    hip_r = Vector((0.096, 0.880, 0.010))
-    knee_r = Vector((0.104, 0.462, 0.018))
-    ankle_r = Vector((0.112, 0.078, 0.022))
-    hip_l = Vector((-0.068, 0.880, -0.006))
-    knee_l = Vector((-0.098, 0.462, -0.092))
-    ankle_l = Vector((-0.116, 0.082, -0.152))
+    # Load the CC BY 4.0 anime base and fitted wardrobe first
+    load_base(M, parts)
+    load_wardrobe(M, parts)
 
-    shoulder_r = U((0.176, 1.395, 0.000))     # +X / screen-left free arm
-    shoulder_l = U((-0.176, 1.395, 0.000))    # -X / screen-right sword arm
-    elbow_r = U((0.206, 1.145, -0.052))
-    elbow_l = U((-0.206, 1.148, -0.028))
-    hand_r = elbow_r + Vector((-0.018, -0.228, -0.108))   # slightly bent forward
-    hand_l = elbow_l + Vector((-0.056, -0.242, -0.138))
-    sword_dir = Vector((-0.55, -0.80, -0.24)).normalized()  # ~35 deg down-right
+    # Fit reference points in the neutral scaled frame (before pose warp)
+    hand_l_neutral = Vector((-0.475, 1.045, 0.020))   # -X / screen-right sword hand
+    sword_hand = pose(hand_l_neutral)
+    # Sword angled ~35 deg down-right on screen (screen right = -X)
+    sword_dir = Vector((-0.55, -0.80, -0.24)).normalized()
     sword_width = (Vector((1, 0, 0)) - sword_dir * sword_dir.x).normalized()
+    guard_c = sword_hand + sword_dir * 0.062
+    pommel_c = sword_hand - sword_dir * 0.082
+    tip_c = guard_c + sword_dir * 0.650
 
-    wx = Uv((1, 0, 0))
-    wz = Uv((0, 0, 1))
-    wy = Uv((0, 1, 0))
-
-    # --- 1. Tailored hourglass coat bodice + shoulder yoke -------------------
-    add('CoatBody', [vertical_shell([
-        (0.000, 0.890, 0.008, 0.126, 0.092, 0.0),
-        (0.000, 0.940, 0.004, 0.124, 0.090, 0.0),
-        (0.000, 0.998, -0.002, 0.098, 0.080, 0.0),   # cinched waist
-        (0.000, 1.060, -0.006, 0.107, 0.086, 0.0),
-        (0.000, 1.145, -0.010, 0.126, 0.096, 0.0),
-        (0.000, 1.235, -0.010, 0.141, 0.103, 0.0),
-        (0.000, 1.315, -0.006, 0.150, 0.104, 0.0),   # chest
-        (0.000, 1.375, 0.000, 0.156, 0.098, 0.0),   # sloped shoulder shelf
-        (0.000, 1.410, 0.004, 0.132, 0.090, 0.0),
-        (0.000, 1.432, 0.008, 0.080, 0.070, 0.0),
-    ], n=18, transform=U, folds=0.024)], M['coatSlate'])
-    # Soft sloped shoulder yoke blending coat into sleeve roots
-    yoke = []
+    # --- 1. Tailored charcoal long coat bodice + shoulder yoke ---------------
+    # Sections fitted just outside the base body's waist (y~1.12, rx .104),
+    # chest (y~1.30, rx .117) and shoulders (y~1.35, rx .153).
+    add('CoatBodice', [vertical_shell([
+        (0.000, 0.875, 0.000, 0.168, 0.120, 0.0),
+        (0.000, 0.940, -0.015, 0.150, 0.112, 0.0),
+        (0.000, 1.010, -0.035, 0.124, 0.100, 0.0),
+        (0.000, 1.110, -0.046, 0.116, 0.095, 0.0),   # cinched waist
+        (0.000, 1.195, -0.040, 0.128, 0.105, 0.0),
+        (0.000, 1.285, -0.032, 0.140, 0.112, 0.0),   # chest
+        (0.000, 1.355, -0.010, 0.156, 0.100, 0.0),   # shoulder shelf
+        (0.000, 1.395, 0.005, 0.130, 0.088, 0.0),
+        (0.000, 1.422, 0.010, 0.078, 0.068, 0.0),
+    ], n=12, folds=0.020)], M['coatSlate'])
+    add('FrontVest', [path_shell([
+        (Vector((0.000, 1.410, -0.072)), 0.058, 0.009),
+        (Vector((0.000, 1.310, -0.118)), 0.064, 0.009),
+        (Vector((0.000, 1.200, -0.126)), 0.056, 0.009),
+        (Vector((0.000, 1.110, -0.125)), 0.044, 0.008),
+        (Vector((0.000, 1.010, -0.118)), 0.044, 0.008),
+        (Vector((0.000, 0.900, -0.112)), 0.058, 0.007),
+    ], Vector((1, 0, 0)), n=8, subdiv=2)], M['coatDark'])
+    # Sloped shoulder yoke + notched lapels framing the dark front vest
+    yoke, lapels, piping = [], [], []
     for s in (-1, 1):
         yoke.append(path_shell([
-            (U((s * 0.045, 1.442, 0.008)), 0.030, 0.014),
-            (U((s * 0.105, 1.436, -0.006)), 0.036, 0.014),
-            (U((s * 0.160, 1.416, -0.010)), 0.032, 0.012),
-            (U((s * 0.198, 1.388, 0.000)), 0.016, 0.009),
-        ], wz, n=10, subdiv=3, pleats=1, pleat_depth=0.12))
-    add('ShoulderYoke', yoke, M['coat'])
-
-    # Contoured near-black front vest + princess seams + central zipper
-    add('FrontVest', [path_shell([
-        (U((0.000, 1.412, -0.084)), 0.062, 0.010),
-        (U((0.000, 1.320, -0.100)), 0.066, 0.010),
-        (U((0.000, 1.220, -0.106)), 0.058, 0.010),
-        (U((0.000, 1.100, -0.094)), 0.044, 0.009),
-        (U((0.000, 1.000, -0.084)), 0.040, 0.009),
-        (U((0.000, 0.910, -0.084)), 0.056, 0.008),
-    ], wx, n=10, subdiv=3, pleats=1, pleat_depth=0.12)], M['coatDark'])
-    seam_shells = [path_shell([
-        (U((0.000, 1.365, -0.098)), 0.0022, 0.0020),
-        (U((0.000, 1.180, -0.112)), 0.0020, 0.0018),
-        (U((0.000, 0.960, -0.096)), 0.0018, 0.0018),
-    ], wx, n=6, subdiv=3)]
-    for s in (-1, 1):
-        seam_shells.append(path_shell([
-            (U((s * 0.048, 1.315, -0.102)), 0.0016, 0.0014),
-            (U((s * 0.032, 1.155, -0.103)), 0.0015, 0.0014),
-            (U((s * 0.030, 1.010, -0.090)), 0.0014, 0.0014),
-        ], wx, n=6, subdiv=3))
-    add('TailoringSeams', seam_shells, M['strap'])
-
-    # Broad notched lapels: wide at collar/shoulder, tapering to waist V
-    lapels, piping = [], []
-    for s in (-1, 1):
+            (Vector((s * 0.048, 1.425, 0.000)), 0.026, 0.011),
+            (Vector((s * 0.105, 1.415, -0.020)), 0.032, 0.011),
+            (Vector((s * 0.155, 1.385, -0.015)), 0.028, 0.010),
+            (Vector((s * 0.185, 1.350, 0.000)), 0.014, 0.008),
+        ], Vector((0, 0, 1)), n=8, subdiv=2))
         st = [
-            (U((s * 0.086, 1.436, -0.062)), 0.020, 0.011),
-            (U((s * 0.126, 1.400, -0.076)), 0.038, 0.010),
-            (U((s * 0.100, 1.330, -0.104)), 0.032, 0.009),
-            (U((s * 0.058, 1.235, -0.114)), 0.020, 0.007),
-            (U((s * 0.012, 1.140, -0.110)), 0.004, 0.004),
+            (Vector((s * 0.080, 1.425, -0.055)), 0.020, 0.009),
+            (Vector((s * 0.118, 1.380, -0.082)), 0.034, 0.009),
+            (Vector((s * 0.092, 1.300, -0.116)), 0.028, 0.008),
+            (Vector((s * 0.050, 1.210, -0.130)), 0.018, 0.006),
+            (Vector((s * 0.010, 1.125, -0.128)), 0.003, 0.003),
         ]
-        lapels.append(path_shell(st, wx, n=10, subdiv=3))
-        piping.append(path_shell([(p - Uv((0, 0, 1)) * 0.006, 0.0014, 0.0014)
-                                  for p, _, _ in st], wx, n=6, subdiv=3))
+        lapels.append(path_shell(st, Vector((1, 0, 0)), n=8, subdiv=2))
+        piping.append(path_shell([(p - Vector((0, 0, 1)) * 0.005, 0.0014, 0.0014)
+                                  for p, _, _ in st], Vector((1, 0, 0)), n=6, subdiv=2))
+    add('ShoulderYoke', yoke, M['coat'])
     add('Lapels', lapels, M['coat'])
     add('LapelPiping', piping, M['strap'])
-    add('Collar', [cloth_band_shell(U((0.000, 1.442, -0.004)), 0.072, 0.066,
-                                    0.012, 0.022, 18, 8, U, (0.14, 0, 0))], M['coatDark'])
+    add('StandCollar', [cloth_band_shell((0.000, 1.425, 0.005), 0.066, 0.062,
+                                         0.010, 0.018, 16, 6, tilt=(0.12, 0, 0))], M['coatDark'])
 
-    # Diagonal leather bandolier across chest (signature p3 detail)
+    # Signature diagonal leather bandolier across the chest (p3)
     add('Bandolier', [path_shell([
-        (U((-0.155, 1.400, -0.055)), 0.015, 0.006),
-        (U((-0.095, 1.310, -0.100)), 0.016, 0.006),
-        (U((-0.010, 1.205, -0.122)), 0.016, 0.006),
-        (U((0.065, 1.100, -0.108)), 0.015, 0.006),
-        (U((0.118, 1.005, -0.070)), 0.014, 0.006),
-    ], Uv((0.6, 0.8, 0.0)), n=8, subdiv=3)], M['strap'])
-    add('BandolierFittings',
-        buckle_shells(U((-0.055, 1.265, -0.116)), 0.028, 0.022, 0.009, 0.004, U)
-        + [ellipsoid_shell(U((-0.095, 1.310, -0.106)), (0.005, 0.005, 0.004), U, 6, 4),
-           ellipsoid_shell(U((0.065, 1.100, -0.114)), (0.005, 0.005, 0.004), U, 6, 4)],
-        M['brass'])
+        (Vector((-0.140, 1.375, -0.055)), 0.014, 0.006),
+        (Vector((-0.090, 1.295, -0.112)), 0.015, 0.006),
+        (Vector((-0.010, 1.200, -0.134)), 0.015, 0.006),
+        (Vector((0.060, 1.095, -0.122)), 0.014, 0.006),
+        (Vector((0.112, 0.995, -0.080)), 0.013, 0.006),
+    ], Vector((0.6, 0.8, 0)), n=6, subdiv=2)], M['strap'])
+    add('BandolierBuckle', buckle_shells((-0.052, 1.260, -0.128), 0.026, 0.020, 0.008, 0.004), M['brass'])
 
-    # --- 2. Double belt, brass buckles, pouches, field pack ------------------
-    add('Waistband', [torus_shell(U((0.000, 0.998, 0.000)), 0.106, 0.086, 0.012,
-                                  18, 6, U)], M['coatDark'])
+    # --- 2. Continuous tailored coat sleeves over the posed base arms -------
+    sleeves = []
+    for s in (-1, 1):
+        sh = Vector((s * 0.145, 1.350, 0.000))
+        el = Vector((s * 0.285, 1.200, 0.010))
+        wr = Vector((s * 0.425, 1.065, 0.022))
+        root = Vector((s * 0.115, 1.355, 0.000))
+        sleeves.append(path_shell([
+            (root, 0.068, 0.064),
+            (sh + Vector((0, 0.005, 0)), 0.058, 0.056),
+            (sh.lerp(el, 0.55), 0.050, 0.049),
+            (el, 0.043, 0.042),
+            (el.lerp(wr, 0.55), 0.036, 0.036),
+            (wr, 0.030, 0.030),
+        ], Vector((0, 0, 1)), n=8, subdiv=2, pleats=1, pleat_depth=0.06))
+    add('CoatSleeves', sleeves, M['coatSlate'])
+
+    # --- 3. Cinched double belt, brass buckles, hip pouches ------------------
     add('DoubleBelt', [
-        torus_shell(U((0.000, 1.024, 0.000)), 0.112, 0.090, 0.008, 18, 6, U),
-        torus_shell(U((0.000, 0.982, 0.000)), 0.110, 0.088, 0.008, 18, 6, U),
-        box_shell(U((0.058, 0.940, -0.092)), (0.007, 0.034, 0.005), 0.3, 3, U),
+        torus_shell((0.000, 1.060, -0.038), 0.124, 0.100, 0.007, 16, 5),
+        torus_shell((0.000, 1.018, -0.034), 0.122, 0.098, 0.007, 16, 5),
     ], M['strap'])
     add('BeltBuckles',
-        buckle_shells(U((0.000, 1.024, -0.098)), 0.040, 0.026, 0.010, 0.005, U)
-        + buckle_shells(U((0.000, 0.982, -0.096)), 0.040, 0.026, 0.010, 0.005, U),
+        buckle_shells((0.000, 1.060, -0.138), 0.038, 0.024, 0.009, 0.004)
+        + buckle_shells((0.000, 1.018, -0.134), 0.038, 0.024, 0.009, 0.004),
         M['brass'])
     pouches, rivets = [], []
     for px, py, pz, sx, sy, sz in [
-        (-0.128, 0.988, -0.012, 0.028, 0.040, 0.022),
-        (0.128, 0.988, -0.012, 0.028, 0.040, 0.022),
-        (-0.090, 0.958, -0.080, 0.020, 0.030, 0.017),
+        (-0.145, 1.020, -0.015, 0.026, 0.036, 0.020),
+        (0.145, 1.020, -0.015, 0.026, 0.036, 0.020),
+        (-0.098, 0.995, -0.098, 0.019, 0.028, 0.016),
     ]:
-        pouches.append(box_shell(U((px, py, pz)), (sx, sy, sz), 0.22, 3, U))
-        pouches.append(box_shell(U((px, py + sy * 0.65, pz - sz * 0.25)),
-                                 (sx * 0.98, 0.007, sz * 1.05), 0.22, 2, U))
-        rivets.append(ellipsoid_shell(U((px, py + sy * 0.65, pz - sz * 1.30)),
-                                      (0.004, 0.004, 0.003), U, 6, 4))
+        pouches.append(box_shell((px, py, pz), (sx, sy, sz), 0.22, 2))
+        pouches.append(box_shell((px, py + sy * 0.65, pz - sz * 0.25),
+                                 (sx * 0.98, 0.007, sz * 1.05), 0.22, 2))
+        rivets.append(ellipsoid_shell((px, py + sy * 0.65, pz - sz * 1.30),
+                                      (0.0035, 0.0035, 0.003), None, 6, 4))
     add('HipPouches', pouches, M['leather'])
     add('PouchRivets', rivets, M['brass'])
-    add('BackPack', [
-        path_shell([(U((-0.085, 1.230, 0.115)), 0.040, 0.040),
-                    (U((0.000, 1.230, 0.122)), 0.044, 0.044),
-                    (U((0.085, 1.230, 0.115)), 0.040, 0.040)], wz, n=10),
-        ellipsoid_shell((0.000, 1.060, 0.132), (0.085, 0.110, 0.042), U, 10, 6),
-    ], M['leather'])
 
-    # --- 3. Flared split coat skirt + curved wind-raked drapes ---------------
-    # Peplum/front skirt flares from the cinched waist; curved pleated panels
-    # with staggered pointed hems instead of flat rigid triangles.
+    # --- 4. Flared split coat skirt + pleated wind-raked cloak drapes --------
     add('CoatSkirt', [
         path_shell([
-            (U((-0.068, 1.005, -0.050)), 0.032, 0.012),
-            (U((-0.092, 0.900, -0.062)), 0.044, 0.011),
-            (U((-0.118, 0.780, -0.074)), 0.056, 0.009),
-            (U((-0.142, 0.660, -0.082)), 0.062, 0.007),
-            (U((-0.128, 0.565, -0.076)), 0.046, 0.005),
-            (U((-0.112, 0.510, -0.064)), 0.014, 0.003),
-        ], wx, n=12, subdiv=3, pleats=2, pleat_depth=0.30),
+            (Vector((-0.075, 1.010, -0.065)), 0.030, 0.011),
+            (Vector((-0.105, 0.900, -0.080)), 0.042, 0.010),
+            (Vector((-0.135, 0.770, -0.095)), 0.054, 0.008),
+            (Vector((-0.160, 0.650, -0.105)), 0.060, 0.006),
+            (Vector((-0.148, 0.540, -0.098)), 0.042, 0.004),
+            (Vector((-0.130, 0.480, -0.084)), 0.012, 0.003),
+        ], Vector((1, 0, 0)), n=10, subdiv=2, pleats=2, pleat_depth=0.28),
         path_shell([
-            (U((0.068, 1.005, -0.050)), 0.032, 0.012),
-            (U((0.096, 0.895, -0.064)), 0.044, 0.011),
-            (U((0.126, 0.770, -0.078)), 0.056, 0.009),
-            (U((0.152, 0.650, -0.086)), 0.060, 0.007),
-            (U((0.168, 0.555, -0.078)), 0.042, 0.005),
-            (U((0.178, 0.490, -0.066)), 0.012, 0.003),
-        ], wx, n=12, subdiv=3, pleats=2, pleat_depth=0.30),
+            (Vector((0.075, 1.010, -0.065)), 0.030, 0.011),
+            (Vector((0.108, 0.895, -0.082)), 0.042, 0.010),
+            (Vector((0.140, 0.765, -0.098)), 0.054, 0.008),
+            (Vector((0.168, 0.640, -0.108)), 0.058, 0.006),
+            (Vector((0.182, 0.535, -0.098)), 0.040, 0.004),
+            (Vector((0.195, 0.465, -0.082)), 0.012, 0.003),
+        ], Vector((1, 0, 0)), n=10, subdiv=2, pleats=2, pleat_depth=0.28),
         path_shell([
-            (U((-0.015, 1.005, 0.075)), 0.062, 0.013),
-            (U((0.010, 0.870, 0.100)), 0.076, 0.011),
-            (U((0.045, 0.710, 0.130)), 0.092, 0.009),
-            (U((0.088, 0.550, 0.160)), 0.100, 0.007),
-            (U((0.135, 0.430, 0.185)), 0.072, 0.005),
-            (U((0.165, 0.370, 0.200)), 0.020, 0.003),
-        ], wx, n=12, subdiv=3, pleats=3, pleat_depth=0.32),
+            (Vector((-0.015, 1.010, 0.072)), 0.062, 0.012),
+            (Vector((0.015, 0.860, 0.100)), 0.078, 0.010),
+            (Vector((0.055, 0.700, 0.135)), 0.094, 0.008),
+            (Vector((0.100, 0.540, 0.168)), 0.098, 0.006),
+            (Vector((0.145, 0.420, 0.195)), 0.070, 0.004),
+            (Vector((0.175, 0.355, 0.210)), 0.018, 0.003),
+        ], Vector((1, 0, 0)), n=10, subdiv=2, pleats=3, pleat_depth=0.30),
     ], M['coatDark'])
-    # Wind-raked cloak drapes with curved spines and 3 longitudinal fold ridges
     add('CloakDrapes', [
         path_shell([
-            (U((-0.090, 1.395, 0.100)), 0.024, 0.009),
-            (U((-0.070, 1.210, 0.138)), 0.032, 0.008),
-            (U((-0.028, 1.010, 0.180)), 0.040, 0.007),
-            (U((0.020, 0.810, 0.222)), 0.046, 0.006),
-            (U((0.065, 0.630, 0.255)), 0.034, 0.004),
-            (U((0.090, 0.515, 0.275)), 0.010, 0.003),
-        ], wx, n=12, subdiv=3, pleats=3, pleat_depth=0.32),
+            (Vector((-0.085, 1.370, 0.085)), 0.022, 0.008),
+            (Vector((-0.060, 1.180, 0.125)), 0.030, 0.007),
+            (Vector((-0.015, 0.980, 0.170)), 0.038, 0.006),
+            (Vector((0.035, 0.780, 0.215)), 0.044, 0.005),
+            (Vector((0.080, 0.600, 0.250)), 0.032, 0.004),
+            (Vector((0.105, 0.485, 0.270)), 0.010, 0.003),
+        ], Vector((1, 0, 0)), n=8, subdiv=2, pleats=3, pleat_depth=0.30),
         path_shell([
-            (U((0.005, 1.395, 0.110)), 0.026, 0.009),
-            (U((0.040, 1.200, 0.158)), 0.036, 0.008),
-            (U((0.090, 0.995, 0.208)), 0.044, 0.007),
-            (U((0.150, 0.790, 0.255)), 0.048, 0.006),
-            (U((0.200, 0.600, 0.288)), 0.036, 0.004),
-            (U((0.230, 0.480, 0.305)), 0.012, 0.003),
-        ], wx, n=12, subdiv=3, pleats=3, pleat_depth=0.32),
+            (Vector((0.010, 1.370, 0.095)), 0.024, 0.008),
+            (Vector((0.045, 1.175, 0.145)), 0.034, 0.007),
+            (Vector((0.095, 0.970, 0.198)), 0.042, 0.006),
+            (Vector((0.155, 0.770, 0.245)), 0.046, 0.005),
+            (Vector((0.205, 0.580, 0.280)), 0.034, 0.004),
+            (Vector((0.235, 0.460, 0.298)), 0.010, 0.003),
+        ], Vector((1, 0, 0)), n=8, subdiv=2, pleats=3, pleat_depth=0.30),
         path_shell([
-            (U((0.085, 1.390, 0.108)), 0.022, 0.009),
-            (U((0.125, 1.195, 0.155)), 0.030, 0.008),
-            (U((0.175, 0.995, 0.202)), 0.038, 0.007),
-            (U((0.228, 0.810, 0.245)), 0.040, 0.006),
-            (U((0.278, 0.650, 0.272)), 0.026, 0.004),
-            (U((0.305, 0.550, 0.282)), 0.009, 0.003),
-        ], wx, n=12, subdiv=3, pleats=3, pleat_depth=0.32),
+            (Vector((0.090, 1.365, 0.092)), 0.020, 0.008),
+            (Vector((0.130, 1.175, 0.142)), 0.028, 0.007),
+            (Vector((0.180, 0.975, 0.190)), 0.036, 0.006),
+            (Vector((0.235, 0.790, 0.235)), 0.038, 0.005),
+            (Vector((0.285, 0.640, 0.265)), 0.024, 0.004),
+            (Vector((0.310, 0.540, 0.275)), 0.008, 0.003),
+        ], Vector((1, 0, 0)), n=8, subdiv=2, pleats=3, pleat_depth=0.30),
     ], M['coatSlate'])
 
-    # --- 4. Sculpted V-oval head, almond eyes, brows, lips -------------------
-    add('HeadFace', [vertical_shell([
-        (0.000, -0.034, -0.030, 0.012, 0.016, 0),   # pointed chin
-        (0.000, -0.014, -0.026, 0.030, 0.036, 0),
-        (0.000, 0.018, -0.018, 0.052, 0.058, 0),   # V jaw
-        (0.000, 0.055, -0.010, 0.070, 0.078, 0),   # cheekbones
-        (0.000, 0.095, -0.004, 0.082, 0.090, 0),   # eye level
-        (0.000, 0.140, 0.002, 0.086, 0.095, 0),   # brows
-        (0.000, 0.182, 0.008, 0.080, 0.088, 0),
-        (0.000, 0.214, 0.012, 0.048, 0.054, 0),
-        (0.000, 0.226, 0.012, 0.010, 0.012, 0),
-    ], n=18, transform=H),
-        ellipsoid_shell((-0.086, 0.078, 0.006), (0.010, 0.024, 0.015), H, 8, 5),
-        ellipsoid_shell((0.086, 0.078, 0.006), (0.010, 0.024, 0.015), H, 8, 5),
-        # Narrow sculpted nose bridge + small tip and alae
-        path_shell([
-            (H((0.000, 0.122, -0.090)), 0.0038, 0.0045),
-            (H((0.000, 0.100, -0.098)), 0.0042, 0.0055),
-            (H((0.000, 0.080, -0.106)), 0.0052, 0.0070),
-            (H((0.000, 0.069, -0.107)), 0.0070, 0.0072),
-        ], Hv((1, 0, 0)), n=8, subdiv=3),
-        ellipsoid_shell((0.000, 0.068, -0.106), (0.0070, 0.0045, 0.0060), H, 8, 5),
-        ellipsoid_shell((-0.006, 0.067, -0.103), (0.0032, 0.0025, 0.0028), H, 6, 4),
-        ellipsoid_shell((0.006, 0.067, -0.103), (0.0032, 0.0025, 0.0028), H, 6, 4),
-    ], M['skin'])
-    add('Neck', [vertical_shell([
-        (0.000, 1.395, 0.000, 0.040, 0.039, 0),
-        (0.000, 1.455, -0.002, 0.036, 0.035, 0),
-        (0.000, 1.505, -0.003, 0.039, 0.038, 0),
-    ], n=10, transform=U)], M['skin'])
-
-    eye_white, eye_dark, catch = [], [], []
+    # --- 5. Thigh-high strapped boots over the base legs ---------------------
     for s in (-1, 1):
-        # Almond sclera + dark iris + catchlight (seated proud of V-oval face)
-        eye_white.append(ellipsoid_shell(
-            (s * 0.031, 0.112, -0.089), (0.0150, 0.0090, 0.0050), H, 10, 6))
-        eye_dark.append(ellipsoid_shell(
-            (s * 0.0315, 0.111, -0.0935), (0.0074, 0.0084, 0.0025), H, 10, 6))
-        catch.append(ellipsoid_shell(
-            (s * 0.0292, 0.1145, -0.0958), (0.0021, 0.0021, 0.0012), H, 6, 4))
-        # Winged upper lash line, fine lower lash, arched thin brow
-        eye_dark.append(path_shell([
-            (H((s * 0.014, 0.121, -0.094)), 0.0012, 0.0018),
-            (H((s * 0.031, 0.123, -0.096)), 0.0018, 0.0022),
-            (H((s * 0.045, 0.1245, -0.091)), 0.0013, 0.0018),
-            (H((s * 0.052, 0.1265, -0.083)), 0.0005, 0.0009),
-        ], Hv((0, 1, 0)), n=6, subdiv=3))
-        eye_dark.append(path_shell([
-            (H((s * 0.017, 0.103, -0.092)), 0.0006, 0.0012),
-            (H((s * 0.031, 0.1025, -0.094)), 0.0009, 0.0014),
-            (H((s * 0.044, 0.1035, -0.089)), 0.0006, 0.0010),
-        ], Hv((0, 1, 0)), n=6, subdiv=3))
-        eye_dark.append(path_shell([
-            (H((s * 0.013, 0.137, -0.086)), 0.0010, 0.0016),
-            (H((s * 0.028, 0.141, -0.084)), 0.0018, 0.0020),
-            (H((s * 0.043, 0.1415, -0.079)), 0.0016, 0.0018),
-            (H((s * 0.054, 0.1385, -0.072)), 0.0009, 0.0012),
-        ], Hv((0, 1, 0)), n=6, subdiv=3))
-        eye_dark.append(ellipsoid_shell(
-            (s * 0.0055, 0.064, -0.101), (0.0020, 0.0012, 0.0012), H, 6, 4))
-    add('EyeSclera', eye_white, M['eyeWhite'])
-    add('EyesIrisBrows', eye_dark, M['eyeIris'])
-    add('EyeCatchlights', catch, M['eyeWhite'])
-    add('Lips', [
-        path_shell([
-            (H((-0.015, 0.045, -0.084)), 0.0010, 0.0014),
-            (H((-0.005, 0.043, -0.088)), 0.0020, 0.0019),
-            (H((0.005, 0.043, -0.088)), 0.0020, 0.0019),
-            (H((0.015, 0.045, -0.084)), 0.0010, 0.0014),
-        ], Hv((0, 1, 0)), n=6, subdiv=3),
-        ellipsoid_shell((0.000, 0.037, -0.085), (0.009, 0.0028, 0.0025), H, 8, 4),
-    ], M['lip'])
-    # Subtle flush facial shading (nose sides, under-lower-lip, jawline)
-    shade = [
-        ellipsoid_shell((-0.005, 0.090, -0.097), (0.0016, 0.009, 0.0014), H, 6, 4),
-        ellipsoid_shell((0.005, 0.090, -0.097), (0.0016, 0.009, 0.0014), H, 6, 4),
-    ]
-    for s in (-1, 1):
-        shade.append(path_shell([
-            (H((s * 0.018, 0.128, -0.090)), 0.0008, 0.0011),
-            (H((s * 0.033, 0.130, -0.092)), 0.0010, 0.0012),
-            (H((s * 0.045, 0.131, -0.087)), 0.0006, 0.0009),
-        ], Hv((0, 1, 0)), n=6, subdiv=3))
-    add('FaceShading', shade, M['skinShade'])
+        hip = Vector((s * 0.105, 0.860, -0.020))
+        knee = Vector((s * 0.100, 0.470, -0.005))
+        ankle = Vector((s * 0.085, 0.085, 0.005))
+        boot_top = hip.lerp(knee, 0.28)
+        add(f'BootUpper_{"R" if s > 0 else "L"}', [path_shell([
+            (boot_top, 0.078, 0.072),
+            (boot_top.lerp(knee, 0.50), 0.070, 0.066),
+            (knee + Vector((0, 0.015, 0)), 0.058, 0.056),
+        ], Vector((1, 0, 0)), n=10, subdiv=2, pleats=1, pleat_depth=0.06)], M['boot'])
+        add(f'BootShin_{"R" if s > 0 else "L"}', [path_shell([
+            (knee - Vector((0, 0.008, 0)), 0.057, 0.055),
+            (knee.lerp(ankle, 0.45), 0.052, 0.050),
+            (ankle, 0.044, 0.045),
+        ], Vector((1, 0, 0)), n=10, subdiv=2)], M['boot'])
+        add(f'BootStraps_{"R" if s > 0 else "L"}', [
+            torus_shell(boot_top + Vector((0, 0.005, 0)), 0.077, 0.071, 0.007, 12, 5),
+            torus_shell(knee + Vector((0, 0.005, 0)), 0.057, 0.055, 0.007, 12, 5),
+            path_shell([
+                (boot_top.lerp(knee, 0.35) + Vector((-0.060, 0.005, -0.068)), 0.006, 0.004),
+                (boot_top.lerp(knee, 0.35) + Vector((0, 0, -0.076)), 0.006, 0.004),
+                (boot_top.lerp(knee, 0.35) + Vector((0.060, -0.005, -0.068)), 0.006, 0.004),
+            ], Vector((0, 1, 0)), n=6, subdiv=2),
+            path_shell([
+                (knee.lerp(ankle, 0.30) + Vector((-0.048, 0, -0.050)), 0.005, 0.004),
+                (knee.lerp(ankle, 0.30) + Vector((0, 0, -0.056)), 0.006, 0.004),
+                (knee.lerp(ankle, 0.30) + Vector((0.048, 0, -0.050)), 0.005, 0.004),
+            ], Vector((0, 1, 0)), n=6, subdiv=2),
+        ], M['strap'])
+        add(f'BootBuckles_{"R" if s > 0 else "L"}',
+            buckle_shells(boot_top.lerp(knee, 0.35) + Vector((0, 0, -0.080)), 0.022, 0.016, 0.007, 0.004)
+            + buckle_shells(knee.lerp(ankle, 0.30) + Vector((0, 0, -0.060)), 0.020, 0.014, 0.007, 0.004),
+            M['brass'])
 
-    # --- 5. Layered curved hair (side part, bangs, windswept locks, braid) ---
-    hair = [
-        # Full dark cap covering crown, back and sides
-        ellipsoid_shell((0.000, 0.110, 0.022), (0.105, 0.116, 0.108), H, 16, 8),
-        ellipsoid_shell((-0.015, 0.196, -0.020), (0.092, 0.034, 0.072), H, 12, 6),
-        ellipsoid_shell((0.000, 0.065, 0.060), (0.100, 0.100, 0.072), H, 12, 7),
-    ]
-    hw = Hv((0, 1, 0))
-    hx = Hv((1, 0, 0))
-    # 6 diagonal bangs with side part: sweep across forehead, central y >= .136,
-    # outer tapered tips frame temples (|x| > .065) without covering the eyes.
-    bangs = [
-        [(-0.062, 0.205, -0.050, .011, .008), (-0.022, 0.190, -0.086, .013, .007),
-         (0.016, 0.173, -0.092, .009, .006), (0.048, 0.158, -0.086, .005, .004),
-         (0.068, 0.145, -0.076, .0012, .002)],
-        [(-0.072, 0.200, -0.044, .012, .008), (-0.025, 0.188, -0.088, .014, .007),
-         (0.024, 0.168, -0.095, .010, .006), (0.066, 0.146, -0.084, .005, .004),
-         (0.090, 0.115, -0.068, .0012, .002)],
-        [(-0.082, 0.192, -0.038, .013, .009), (-0.030, 0.180, -0.084, .014, .008),
-         (0.030, 0.161, -0.094, .010, .007), (0.082, 0.132, -0.080, .006, .005),
-         (0.108, 0.098, -0.058, .003, .003), (0.122, 0.070, -0.042, .0012, .002)],
-        [(-0.048, 0.210, -0.036, .012, .008), (0.002, 0.200, -0.082, .013, .007),
-         (0.052, 0.178, -0.090, .009, .006), (0.092, 0.152, -0.074, .004, .004),
-         (0.116, 0.130, -0.060, .0012, .002)],
-        [(0.012, 0.206, -0.064, .010, .007), (-0.032, 0.196, -0.090, .011, .006),
-         (-0.068, 0.178, -0.082, .007, .005), (-0.090, 0.155, -0.066, .0012, .002)],
-        [(-0.070, 0.212, -0.005, .014, .009), (0.010, 0.208, -0.028, .015, .008),
-         (0.080, 0.192, -0.038, .011, .007), (0.140, 0.164, -0.030, .005, .004),
-         (0.178, 0.136, -0.018, .0012, .002)],
-    ]
-    for spec in bangs:
-        hair.append(path_shell([(H((x, y, z)), w, t) for x, y, z, w, t in spec],
-                               hw, n=8, subdiv=3))
-    # Wind-swept curved locks: varied thickness/length, arcing downward as they
-    # stream toward +X (screen left), with drooping curled tips (no flat spikes).
-    wind = [
-        [(-0.080, 0.195, -0.028, .019, .011), (-0.010, 0.202, -0.052, .021, .010),
-         (0.065, 0.186, -0.044, .015, .008), (0.125, 0.152, -0.026, .008, .005),
-         (0.162, 0.112, -0.012, .0014, .002)],
-        [(-0.060, 0.184, -0.060, .013, .010), (0.010, 0.190, -0.078, .015, .009),
-         (0.072, 0.172, -0.064, .011, .007), (0.122, 0.138, -0.042, .005, .004),
-         (0.145, 0.100, -0.026, .0012, .002)],
-        [(-0.092, 0.170, -0.036, .017, .011), (-0.020, 0.180, -0.068, .016, .010),
-         (0.046, 0.168, -0.064, .011, .008), (0.098, 0.136, -0.044, .005, .004),
-         (0.120, 0.098, -0.028, .0012, .002)],
-        [(0.070, 0.180, -0.030, .018, .011), (0.130, 0.172, -0.012, .016, .010),
-         (0.188, 0.140, 0.010, .011, .007), (0.222, 0.098, 0.026, .005, .004),
-         (0.235, 0.056, 0.032, .0012, .002)],
-        [(-0.020, 0.200, 0.045, .018, .012), (0.055, 0.198, 0.052, .018, .010),
-         (0.122, 0.178, 0.070, .012, .008), (0.168, 0.140, 0.084, .006, .004),
-         (0.186, 0.102, 0.090, .0012, .002)],
-        [(0.078, 0.100, -0.032, .015, .011), (0.136, 0.074, -0.016, .013, .009),
-         (0.186, 0.036, 0.006, .008, .006), (0.214, -0.008, 0.018, .002, .003)],
-        [(0.035, 0.128, 0.088, .017, .012), (0.108, 0.102, 0.104, .015, .010),
-         (0.170, 0.064, 0.118, .009, .006), (0.205, 0.018, 0.128, .002, .003)],
-        [(-0.105, 0.162, -0.016, .011, .008), (-0.038, 0.176, -0.046, .012, .008),
-         (0.030, 0.168, -0.050, .009, .006), (0.082, 0.140, -0.034, .002, .003)],
-        [(-0.080, 0.145, 0.055, .012, .009), (-0.005, 0.156, 0.072, .012, .008),
-         (0.065, 0.138, 0.088, .008, .006), (0.110, 0.100, 0.100, .002, .003)],
-    ]
-    for spec in wind:
-        hair.append(path_shell([(H((x, y, z)), w, t) for x, y, z, w, t in spec],
-                               hw, n=8, subdiv=3))
-    # Face-framing tapered strands outside |x| >= .072 (clear of the eyes)
-    for s in (-1, 1):
-        hair.append(path_shell([
-            (H((s * 0.092, 0.132, -0.030)), 0.017, 0.011),
-            (H((s * 0.096, 0.040, -0.038)), 0.015, 0.010),
-            (H((s * 0.090, -0.045, -0.024)), 0.010, 0.007),
-            (H((s * 0.076, -0.125, -0.002)), 0.002, .003),
-        ], hx, n=8, subdiv=3))
-        hair.append(path_shell([
-            (H((s * 0.088, 0.118, -0.022)), 0.011, 0.008),
-            (H((s * 0.100, 0.055, -0.028)), 0.010, 0.007),
-            (H((s * 0.094, -0.010, -0.022)), 0.006, 0.005),
-            (H((s * 0.078, -0.070, -0.010)), 0.0015, 0.002),
-        ], hx, n=8, subdiv=3))
-        # Back locks descending behind the neck
-        hair.append(path_shell([
-            (H((s * 0.055, 0.108, 0.090)), 0.040, 0.013),
-            (H((s * 0.065, -0.005, 0.110)), 0.046, 0.012),
-            (H((s * 0.088, -0.115, 0.125)), 0.032, 0.009),
-            (H((s * 0.105, -0.182, 0.130)), 0.005, 0.005),
-        ], hx, n=8, subdiv=3))
-    # Low tied braid sweeping +X with soft swell beads
-    hair.append(path_shell([
-        (H((0.012, 0.052, 0.100)), 0.019, 0.014),
-        (H((0.075, 0.028, 0.120)), 0.022, 0.013),
-        (H((0.145, -0.008, 0.135)), 0.018, 0.011),
-        (H((0.210, -0.048, 0.142)), 0.010, 0.008),
-        (H((0.255, -0.080, 0.138)), 0.002, 0.003),
-    ], hw, n=8, subdiv=3))
-    for x, y, z, r in [(0.058, 0.036, 0.116, 0.019), (0.112, 0.012, 0.130, 0.017),
-                       (0.176, -0.028, 0.140, 0.014)]:
-        hair.append(ellipsoid_shell((x, y, z), (r * 1.15, r * 0.85, r * 0.9), H, 8, 5))
-    add('WindSweptHair', hair, M['hair'])
-    add('HairTie', [torus_shell((0.020, 0.046, 0.108), 0.021, 0.021, 0.004,
-                                10, 5, H)], M['strap'])
+    # --- 6. Thin crimson streaming ribbons from the fitted scarf wrap -------
+    # Built in posed space (no second pose warp) from the posed neck anchor.
+    scarf_root = pose((0.055, 1.325, -0.060))
+    ribbons = []
+    for spec in (
+        [(0.00, 0.00, 0.00, .011, .0028), (0.09, 0.018, -0.030, .010, .0026),
+         (0.19, 0.006, -0.066, .009, .0023), (0.29, -0.016, -0.096, .006, .0018),
+         (0.38, -0.004, -0.114, .003, .0012), (0.43, -0.022, -0.122, .001, .0007)],
+        [(0.01, -0.016, 0.004, .010, .0026), (0.09, -0.068, -0.030, .010, .0025),
+         (0.18, -0.150, -0.070, .008, .0022), (0.27, -0.232, -0.102, .006, .0017),
+         (0.34, -0.296, -0.122, .003, .0011), (0.38, -0.328, -0.130, .001, .0007)],
+    ):
+        ribbons.append(path_shell(
+            [(scarf_root + Vector((x, y, z)), w, t) for x, y, z, w, t in spec],
+            Vector((0, 1, 0)), n=6, subdiv=3))
+    parts.append(make_shells('ScarfStreamers', ribbons, M['scarf']))
+    # Fold shade under the lower ribbon
+    fold = make_shells('ScarfStreamerFold', [path_shell([
+        (scarf_root + Vector((0.02, -0.032, -0.014)), 0.005, 0.0016),
+        (scarf_root + Vector((0.14, -0.118, -0.060)), 0.004, 0.0014),
+        (scarf_root + Vector((0.26, -0.215, -0.100)), 0.003, 0.0010),
+        (scarf_root + Vector((0.36, -0.305, -0.126)), 0.0008, 0.0006),
+    ], Vector((0, 1, 0)), n=6, subdiv=3)], M['scarfShade'])
+    parts.append(fold)
 
-    # --- 6. Layered soft scarf + two thin wavy pointed ribbons --------------
-    scarf_root = U((0.058, 1.444, -0.028))
-    add('ScarfWrap', [
-        cloth_band_shell(U((0.000, 1.456, -0.020)), 0.084, 0.076, 0.010, 0.022,
-                         22, 8, U, (0.14, 0.04, 0.0), 0.006, 0.4),
-        cloth_band_shell(U((0.000, 1.439, -0.018)), 0.081, 0.073, 0.009, 0.019,
-                         20, 8, U, (0.22, -0.05, 0.04), 0.005, 1.7),
-        cloth_band_shell(U((0.000, 1.422, -0.014)), 0.077, 0.069, 0.008, 0.015,
-                         20, 8, U, (0.28, 0.04, -0.03), 0.004, 2.5),
-        # Short front draped fold falling over the chest (p11 swatch detail)
-        path_shell([
-            (U((-0.030, 1.442, -0.082)), 0.018, 0.005),
-            (U((-0.008, 1.398, -0.098)), 0.020, 0.004),
-            (U((0.014, 1.342, -0.104)), 0.014, 0.003),
-            (U((0.026, 1.292, -0.104)), 0.003, 0.0015),
-        ], wx, n=8, subdiv=3, pleats=1, pleat_depth=0.15),
-    ], M['scarf'])
-    add('ScarfFoldShade', [
-        cloth_band_shell(U((0.000, 1.430, -0.016)), 0.074, 0.067, 0.006, 0.010,
-                         18, 6, U, (0.26, 0, 0), 0.004, 0.9),
-    ], M['scarfShade'])
-    # Two thin gently rippling pointed ribbons with a clear fork gap
-    add('ScarfTails', [
-        path_shell([
-            (scarf_root + Vector((0.000, 0.000, 0.000)), 0.012, 0.0030),
-            (scarf_root + Vector((0.090, 0.020, -0.028)), 0.011, 0.0028),
-            (scarf_root + Vector((0.195, 0.008, -0.064)), 0.010, 0.0024),
-            (scarf_root + Vector((0.295, -0.016, -0.094)), 0.007, 0.0020),
-            (scarf_root + Vector((0.385, -0.004, -0.112)), 0.004, 0.0014),
-            (scarf_root + Vector((0.435, -0.024, -0.120)), 0.0010, 0.0007),
-        ], hw, n=8, subdiv=4),
-        path_shell([
-            (scarf_root + Vector((0.010, -0.016, 0.004)), 0.011, 0.0028),
-            (scarf_root + Vector((0.095, -0.068, -0.030)), 0.010, 0.0026),
-            (scarf_root + Vector((0.190, -0.150, -0.070)), 0.009, 0.0023),
-            (scarf_root + Vector((0.280, -0.232, -0.102)), 0.006, 0.0018),
-            (scarf_root + Vector((0.355, -0.296, -0.122)), 0.003, 0.0012),
-            (scarf_root + Vector((0.390, -0.330, -0.130)), 0.0010, 0.0007),
-        ], hw, n=8, subdiv=4),
-    ], M['scarf'])
-    add('ScarfTailFold', [path_shell([
-        (scarf_root + Vector((0.020, -0.034, -0.014)), 0.006, 0.0018),
-        (scarf_root + Vector((0.150, -0.120, -0.062)), 0.005, 0.0016),
-        (scarf_root + Vector((0.275, -0.220, -0.102)), 0.003, 0.0012),
-        (scarf_root + Vector((0.370, -0.312, -0.126)), 0.0008, 0.0006),
-    ], hw, n=6, subdiv=3)], M['scarfShade'])
+    # --- 7. Extra wind-swept curved hair locks (layered over mara anime hair) -
+    # Built in posed space near the posed head crown, streaming +X (screen left).
+    head_crown = pose((0.000, 1.610, -0.020))
+    wind_locks = []
+    for spec in (
+        [(-0.090, 0.020, -0.020, .016, .008), (-0.010, 0.030, -0.050, .015, .008),
+         (0.075, 0.005, -0.042, .010, .006), (0.145, -0.045, -0.020, .002, .002)],
+        [(-0.080, -0.010, -0.055, .013, .007), (0.000, -0.002, -0.078, .012, .007),
+         (0.070, -0.032, -0.062, .008, .005), (0.130, -0.080, -0.038, .002, .002)],
+        [(-0.095, -0.030, -0.030, .012, .007), (-0.020, -0.010, -0.060, .011, .006),
+         (0.050, -0.040, -0.055, .007, .005), (0.105, -0.095, -0.030, .002, .002)],
+        [(0.055, -0.005, -0.040, .012, .007), (0.115, -0.025, -0.015, .010, .006),
+         (0.175, -0.070, 0.012, .006, .004), (0.210, -0.115, 0.025, .0015, .002)],
+        [(-0.020, 0.035, 0.035, .013, .008), (0.055, 0.025, 0.045, .012, .007),
+         (0.120, -0.010, 0.065, .007, .005), (0.165, -0.055, 0.080, .0015, .002)],
+    ):
+        wind_locks.append(path_shell(
+            [(head_crown + Vector((x, y, z)), w, t) for x, y, z, w, t in spec],
+            Vector((0, 1, 0)), n=6, subdiv=2))
+    parts.append(make_shells('WindHairLocks', wind_locks, M['hair']))
 
-    # --- 7. Continuous tailored sleeves, cuffs, fingerless gloves -----------
-    sleeves, seams = [], []
-    for s, sh, el, ha in ((1, shoulder_r, elbow_r, hand_r),
-                          (-1, shoulder_l, elbow_l, hand_l)):
-        root = U((s * 0.112, 1.412, 0.002))
-        mid_u = root.lerp(el, 0.48) + Vector((s * 0.014, 0.006, -0.010))
-        mid_l = el.lerp(ha, 0.52) + Vector((s * 0.003, 0.000, -0.006))
-        # Z is the stable width axis through the near-horizontal shoulder segment
-        sleeves.append(path_shell([
-            (root, 0.062, 0.060),
-            (sh + Vector((0, 0.002, 0)), 0.054, 0.053),
-            (mid_u, 0.047, 0.046),
-            (el, 0.042, 0.041),
-            (mid_l, 0.036, 0.035),
-            (ha + Vector((0, 0.010, 0)), 0.029, 0.029),
-        ], wz, n=12, subdiv=3, pleats=1, pleat_depth=0.07))
-        # Outer sleeve seam piping (tailoring detail, not a hard elbow ring)
-        seams.append(path_shell([
-            (root + Uv((s * 0.052, 0.02, 0)), 0.0016, 0.0014),
-            (mid_u + Uv((s * 0.044, 0, 0)), 0.0015, 0.0014),
-            (el + Uv((s * 0.039, 0, 0)), 0.0014, 0.0013),
-            (mid_l + Uv((s * 0.033, 0, 0)), 0.0013, 0.0012),
-        ], wz, n=6, subdiv=3))
-    add('Sleeves', sleeves, M['coatSlate'])
-    add('SleeveSeams', seams, M['coatDark'])
-    cuffs = []
-    for el, ha in ((elbow_r, hand_r), (elbow_l, hand_l)):
-        cuffs.append(torus_shell(el.lerp(ha, 0.80), 0.034, 0.034, 0.009, 12, 6))
-        cuffs.append(path_shell([
-            (el.lerp(ha, 0.76), 0.036, 0.036),
-            (ha + Vector((0, 0.010, 0)), 0.031, 0.031),
-        ], wz, n=10, subdiv=3))
-    add('GauntletCuffs', cuffs, M['coatDark'])
-    hand_r_dir = (hand_r - elbow_r).normalized()
-    hand_l_dir = sword_dir
-    add('Gloves', [
-        path_shell([(hand_r - hand_r_dir * 0.032, 0.031, 0.031),
-                    (hand_r + hand_r_dir * 0.025, 0.028, 0.023),
-                    (hand_r + hand_r_dir * 0.060, 0.024, 0.017)], wz, n=10, subdiv=3),
-        path_shell([(hand_l - hand_l_dir * 0.032, 0.032, 0.032),
-                    (hand_l + hand_l_dir * 0.025, 0.029, 0.024),
-                    (hand_l + hand_l_dir * 0.060, 0.025, 0.018)], wz, n=10, subdiv=3),
-        box_shell(hand_r + hand_r_dir * 0.042, (0.024, 0.010, 0.009), 0.3, 2),
-        box_shell(hand_l + hand_l_dir * 0.042, (0.024, 0.010, 0.009), 0.3, 2),
-    ], M['leather'])
-    add('GloveStraps', [
-        torus_shell(hand_r - hand_r_dir * 0.018, 0.032, 0.032, 0.004, 10, 5),
-        torus_shell(hand_l - hand_l_dir * 0.018, 0.033, 0.033, 0.004, 10, 5),
-    ], M['strap'])
-    add('Fingers', [
-        ellipsoid_shell(hand_r + hand_r_dir * 0.070, (0.020, 0.012, 0.012), None, 8, 5),
-        ellipsoid_shell(hand_l + hand_l_dir * 0.070, (0.020, 0.012, 0.012), None, 8, 5),
-    ], M['skin'])
-
-    # --- 8. Thin dark iron sword with brass crossguard -----------------------
-    guard_c = hand_l + sword_dir * 0.065
-    pommel_c = hand_l - sword_dir * 0.085
-    tip_c = guard_c + sword_dir * 0.660
-    add('SwordGrip', [path_shell([
-        (pommel_c, 0.011, 0.011), (hand_l, 0.013, 0.013), (guard_c, 0.012, 0.012)
-    ], sword_width, n=10, subdiv=3)], M['leather'])
-    add('SwordFittings', [
-        ellipsoid_shell(pommel_c, (0.018, 0.018, 0.018), None, 10, 6),
-        path_shell([(guard_c - sword_dir * 0.015, 0.016, 0.016),
-                    (guard_c - sword_dir * 0.004, 0.018, 0.018)], sword_width, n=10, subdiv=2),
-    ], M['brass'])
-    add('SwordCrossguard', [path_shell([
-        (guard_c - sword_width * 0.094 - sword_dir * 0.022, 0.005, 0.010),
-        (guard_c - sword_width * 0.052, 0.010, 0.013),
-        (guard_c, 0.013, 0.016),
-        (guard_c + sword_width * 0.052, 0.010, 0.013),
-        (guard_c + sword_width * 0.094 - sword_dir * 0.022, 0.005, 0.010),
-    ], sword_dir, n=8, subdiv=3)], M['brass'])
-    add('SwordBlade', [path_shell([
-        (guard_c, 0.020, 0.0048),
-        (guard_c.lerp(tip_c, 0.25), 0.017, 0.0043),
-        (guard_c.lerp(tip_c, 0.60), 0.011, 0.0030),
+    # --- 8. Thin dark iron sword with brass crossguard (posed space) ---------
+    parts.append(make_shells('SwordGrip', [path_shell([
+        (pommel_c, 0.010, 0.010), (sword_hand, 0.012, 0.012), (guard_c, 0.011, 0.011)
+    ], sword_width, n=8, subdiv=2)], M['leather']))
+    parts.append(make_shells('SwordFittings', [
+        ellipsoid_shell(pommel_c, (0.016, 0.016, 0.016), None, 8, 5),
+        path_shell([(guard_c - sword_dir * 0.014, 0.015, 0.015),
+                    (guard_c - sword_dir * 0.004, 0.017, 0.017)], sword_width, n=8, subdiv=2),
+    ], M['brass']))
+    parts.append(make_shells('SwordCrossguard', [path_shell([
+        (guard_c - sword_width * 0.090 - sword_dir * 0.020, 0.005, 0.009),
+        (guard_c - sword_width * 0.050, 0.009, 0.012),
+        (guard_c, 0.012, 0.015),
+        (guard_c + sword_width * 0.050, 0.009, 0.012),
+        (guard_c + sword_width * 0.090 - sword_dir * 0.020, 0.005, 0.009),
+    ], sword_dir, n=8, subdiv=2)], M['brass']))
+    parts.append(make_shells('SwordBlade', [path_shell([
+        (guard_c, 0.018, 0.0045),
+        (guard_c.lerp(tip_c, 0.25), 0.016, 0.0040),
+        (guard_c.lerp(tip_c, 0.60), 0.010, 0.0028),
         (guard_c.lerp(tip_c, 0.88), 0.005, 0.0018),
         (tip_c, 0.0010, 0.0008),
-    ], sword_width, n=6, subdiv=3)], M['iron'])
-    add('SwordEdge', [path_shell([
-        (guard_c + sword_width * 0.016, 0.0018, 0.0014),
-        (guard_c.lerp(tip_c, 0.45) + sword_width * 0.012, 0.0016, 0.0012),
-        (guard_c.lerp(tip_c, 0.85) + sword_width * 0.004, 0.0010, 0.0009),
-    ], sword_width, n=6, subdiv=3)], M['steel'])
+    ], sword_width, n=6, subdiv=2)], M['iron']))
+    parts.append(make_shells('SwordEdge', [path_shell([
+        (guard_c + sword_width * 0.015, 0.0018, 0.0014),
+        (guard_c.lerp(tip_c, 0.45) + sword_width * 0.011, 0.0015, 0.0012),
+        (guard_c.lerp(tip_c, 0.85) + sword_width * 0.004, 0.0010, 0.0008),
+    ], sword_width, n=6, subdiv=2)], M['steel']))
 
-    # --- 9. Articulated legs + thigh-high strapped boots ---------------------
-    front = Vector((0, 0, -1))
-    for side, hip, knee, ankle in (('R', hip_r, knee_r, ankle_r),
-                                   ('L', hip_l, knee_l, ankle_l)):
-        add(f'Thigh.{side}', [path_shell([
-            (hip + Vector((0, -0.010, 0)), 0.060, 0.056),
-            (hip.lerp(knee, 0.50), 0.054, 0.050),
-            (knee + Vector((0, 0.010, 0)), 0.046, 0.044),
-        ], Vector((1, 0, 0)), n=12, subdiv=3)], M['cloth'])
-        boot_top = hip.lerp(knee, 0.20)
-        add(f'BootUpper.{side}', [path_shell([
-            (boot_top, 0.060, 0.057),
-            (boot_top.lerp(knee, 0.42), 0.056, 0.053),
-            (knee + Vector((0, 0.012, 0)), 0.049, 0.047),
-        ], Vector((1, 0, 0)), n=12, subdiv=3, pleats=1, pleat_depth=0.06)], M['boot'])
-        add(f'BootLower.{side}', [path_shell([
-            (knee - Vector((0, 0.006, 0)), 0.048, 0.046),
-            (knee.lerp(ankle, 0.40), 0.045, 0.043),   # calf swell
-            (knee.lerp(ankle, 0.78), 0.038, 0.038),
-            (ankle, 0.034, 0.035),
-        ], Vector((1, 0, 0)), n=12, subdiv=3, pleats=1, pleat_depth=0.06)], M['boot'])
-        add(f'BootCuffs.{side}', [
-            torus_shell(boot_top + Vector((0, 0.004, 0)), 0.059, 0.056, 0.008, 14, 6),
-            torus_shell(knee + Vector((0, 0.004, 0)), 0.048, 0.046, 0.008, 14, 6),
-            # Knee guard pad
-            ellipsoid_shell(tuple(knee + front * 0.043), (0.031, 0.036, 0.012), None, 8, 5),
-        ], M['coatDark'])
-        strap_shells = [
-            path_shell([
-                (boot_top.lerp(knee, 0.32) + front * 0.052 + Vector((-0.050, 0.006, 0)), 0.006, 0.005),
-                (boot_top.lerp(knee, 0.32) + front * 0.060, 0.007, 0.005),
-                (boot_top.lerp(knee, 0.32) + front * 0.052 + Vector((0.050, -0.006, 0)), 0.006, 0.005),
-            ], Vector((0, 1, 0)), n=6, subdiv=3),
-            path_shell([
-                (knee.lerp(ankle, 0.30) + front * 0.043 + Vector((-0.040, 0, 0)), 0.0055, 0.0045),
-                (knee.lerp(ankle, 0.30) + front * 0.048, 0.0065, 0.0045),
-                (knee.lerp(ankle, 0.30) + front * 0.043 + Vector((0.040, 0, 0)), 0.0055, 0.0045),
-            ], Vector((0, 1, 0)), n=6, subdiv=3),
-            path_shell([
-                (boot_top + front * 0.054, 0.0035, 0.0028),
-                (knee + front * 0.045, 0.0035, 0.0028),
-                (ankle + front * 0.033, 0.0028, 0.0025),
-            ], Vector((1, 0, 0)), n=6, subdiv=3),
-        ]
-        add(f'BootStraps.{side}', strap_shells, M['strap'])
-        add(f'BootBuckles.{side}',
-            buckle_shells(boot_top.lerp(knee, 0.32) + front * 0.064, 0.023, 0.017, 0.007, 0.004)
-            + buckle_shells(knee.lerp(ankle, 0.30) + front * 0.052, 0.021, 0.015, 0.007, 0.004),
-            M['brass'])
-        foot_x = ankle.x
-        toe_shift = 0.022 if side == 'R' else -0.028   # slight outward toe turn
-        add(f'BootFoot.{side}', [path_shell([
-            (Vector((foot_x, 0.086, ankle.z + 0.022)), 0.039, 0.042),
-            (Vector((foot_x + toe_shift * 0.3, 0.068, ankle.z - 0.055)), 0.040, 0.031),
-            (Vector((foot_x + toe_shift * 0.7, 0.056, ankle.z - 0.155)), 0.035, 0.021),
-            (Vector((foot_x + toe_shift, 0.054, ankle.z - 0.195)), 0.021, 0.015),
-        ], Vector((1, 0, 0)), n=10, subdiv=3)], M['boot'])
-        sole_z0, sole_z1 = ankle.z - 0.205, ankle.z + 0.070
-        add(f'BootSole.{side}', [
-            box_shell(Vector((foot_x + toe_shift * 0.45, 0.038, (sole_z0 + sole_z1) * 0.5)),
-                      (0.039, 0.010, (sole_z1 - sole_z0) * 0.5), 0.18, 3),
-            box_shell(Vector((foot_x, 0.052, ankle.z + 0.042)), (0.032, 0.024, 0.028), 0.18, 3),
-        ], M['sole'])
-
-    # --- 10. Deterministic micro-variation + sole/height normalisation ------
-    hair_obj = next(o for o in parts if o.name == 'WindSweptHair')
+    # --- 9. Deterministic micro-variation + sole/height normalisation -------
+    hair_obj = next(o for o in parts if o.name == 'WindHairLocks')
     for v in hair_obj.data.vertices:
-        v.co += Vector(((rng.random() - 0.5) * 0.0006,
-                        (rng.random() - 0.5) * 0.0005,
-                        (rng.random() - 0.5) * 0.0006))
+        v.co += Vector(((rng.random() - 0.5) * 0.0005,
+                        (rng.random() - 0.5) * 0.0004,
+                        (rng.random() - 0.5) * 0.0005))
     hair_obj.data.update()
 
     def all_points():
@@ -948,7 +776,7 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
             if mat not in materials_used:
                 materials_used.append(mat)
 
-    # --- 11. Moody studio rig (slate-blue moon key + warm fire rim) ---------
+    # --- 10. Moody slate-blue studio rig + 4-view Cycles CPU previews -------
     world = bpy.data.worlds.new('Moonlit studio')
     scene.world = world
     world.use_nodes = True
@@ -1024,13 +852,13 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         bpy.ops.render.render(write_still=True)
         view_files[vname] = fp.name
 
-    # --- 12. Exports (glTF coordinates preserved: export_yup=False) ---------
+    # --- 11. Exports (glTF coordinates preserved: export_yup=False) ---------
     glb_path = out / 'heroine.glb'
     bpy.ops.export_scene.gltf(
         filepath=str(glb_path), export_format='GLB', use_selection=False,
         export_apply=True, export_yup=False, export_materials='EXPORT',
-        export_normals=True, export_texcoords=False, export_lights=False,
-        export_cameras=False, export_extras=True,
+        export_normals=True, export_texcoords=True, export_image_format='AUTO',
+        export_lights=False, export_cameras=False, export_extras=True,
     )
     blend_path = out / 'heroine.blend'
     bpy.ops.wm.save_as_mainfile(filepath=str(blend_path), compress=True)
@@ -1041,6 +869,14 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         'blender_version': bpy.app.version_string,
         'seed': SEED,
         'quality': quality,
+        'base': {
+            'name': 'Genshin Style Anime Female Base Mesh For Blender',
+            'author': 'David Onizaki (@donizaki)',
+            'license': 'CC BY 4.0',
+            'url': 'https://sketchfab.com/3d-models/genshin-style-anime-female-base-mesh-for-blender-c2d6727e8c9742feb9a4a3bccac6e0e0',
+            'attribution': 'assets/onizaki/THIRD_PARTY.md',
+            'adaptation': 'Z-flip with reversed winding, uniform scale, procedural contrapposto warp, iris darkening, palette recolours',
+        },
         'bounds': {
             'min': [round(bmin.x, 5), round(bmin.y, 5), round(bmin.z, 5)],
             'max': [round(bmax.x, 5), round(bmax.y, 5), round(bmax.z, 5)],
@@ -1065,7 +901,7 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
             'handedness': 'right-handed', 'units': 'metres', 'winding': 'GL_CCW',
             'up': '+Y', 'front': '-Z', 'sole_y': 0.0,
             'height_range_m': [1.70, 1.74],
-            'pose': 'contrapposto: weight on +X leg, upper-body Ry(0.16)*Rz(0.075), head tilt -0.06',
+            'pose': 'procedural contrapposto warp applied to base, wardrobe and coat',
             'screen_left': '+X (scarf tails and hair stream +X)',
             'screen_right': '-X (sword in -X hand, ~35 deg down-right)',
             'gltf_export_yup': False,
@@ -1073,6 +909,7 @@ def build_heroine(out: Path, quality: str = 'final') -> dict:
         'files': {
             'glb': glb_path.name, 'blend': blend_path.name,
             'manifest': 'heroine_manifest.json', 'views': view_files,
+            'dark_face_texture': face_png.name,
         },
     }
     (out / 'heroine_manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
